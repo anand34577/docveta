@@ -49,6 +49,7 @@ import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.automirrored.outlined.HelpOutline
 import androidx.compose.material.icons.outlined.DoneAll
 import androidx.compose.material.icons.automirrored.outlined.DriveFileMove
+import androidx.compose.material.icons.outlined.CalendarMonth
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.FolderZip
 import androidx.compose.material.icons.outlined.Inbox
@@ -145,6 +146,8 @@ import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -756,6 +759,7 @@ private fun SelectionBar(vm: DocsViewModel, trash: Boolean = false, collection: 
                 Box {
                     IconButton({ menu = true }) { Icon(Icons.Outlined.MoreVert, "More") }
                     DropdownMenu(menu, { menu = false }) {
+                        DropdownMenuItem(text = { Text("Edit details") }, leadingIcon = { Icon(Icons.Outlined.Edit, null) }, onClick = { menu = false; dialog = "details" })
                         DropdownMenuItem(text = { Text("Add to a collection") }, leadingIcon = { Icon(Icons.Outlined.CollectionsBookmark, null) }, onClick = { menu = false; dialog = "collect" })
                         if (collection?.canEdit == true) DropdownMenuItem(text = { Text("Remove from ${collection.name}") }, leadingIcon = { Icon(Icons.Outlined.RemoveCircleOutline, null) }, onClick = {
                             menu = false
@@ -791,6 +795,7 @@ private fun SelectionBar(vm: DocsViewModel, trash: Boolean = false, collection: 
         "tags" -> BulkTagsDialog(onDismiss = { dialog = null }) { add, remove ->
             run.run { toast(ctx, vm.bulk("update", buildJsonObject { put("add_tag_names", JsonArray(add.map { JsonPrimitive(it) })); put("remove_tag_names", JsonArray(remove.map { JsonPrimitive(it) })) }).describe("Tags changed")) }
         }
+        "details" -> BulkDetailsDialog(n, onDismiss = { dialog = null }) { update -> run.run { toast(ctx, vm.bulk("update", update).describe("Updated ${plural(n, "document")}")) } }
         "collect" -> AddToCollectionDialog(vm.selected, onDismiss = { dialog = null }, onDone = { vm.selected = emptyList(); onCollectionChanged() })
         "move" -> MoveDialog(onDismiss = { dialog = null }) { space -> run.run { toast(ctx, vm.bulk("update", buildJsonObject { put("space_id", space) }).describe("Moved")) } }
         "merge" -> {
@@ -838,6 +843,71 @@ private fun BulkTagsDialog(onDismiss: () -> Unit, onApply: (List<String>, List<S
         confirmButton = { TextButton({ onDismiss(); onApply(add, remove) }, enabled = add.isNotEmpty() || remove.isNotEmpty()) { Text("Apply") } },
         dismissButton = { TextButton(onDismiss) { Text("Cancel") } },
     )
+}
+
+/** What a bulk edit sends: the fields filled in, and null for the ones to clear. The rest stay as they are. */
+internal fun bulkDetails(values: Map<String, String>, cleared: Set<String>): JsonObject = buildJsonObject {
+    values.forEach { (field, value) ->
+        if (field in cleared) put(field, JsonNull) else if (value.isNotBlank()) put(field, value.trim())
+    }
+}
+
+/** Sets the same sender, type, date or paper location on every selected document, by name, so it works across spaces. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun BulkDetailsDialog(count: Int, onDismiss: () -> Unit, onApply: (JsonObject) -> Unit) {
+    val c = LocalContainer.current
+    val me = LocalMe.current
+    var values by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    var cleared by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var picking by remember { mutableStateOf(false) }
+    suspend fun names(kind: String) = runCatching { c.repo.taxonomy(kind, null) }.getOrDefault(emptyList()).map { it.name }.distinctBy { it.lowercase() }.sortedBy { it.lowercase() }
+    val senders = rememberLoader { names("correspondents") }
+    val types = rememberLoader { names("document-types") }
+    val update = bulkDetails(values, cleared)
+
+    @Composable
+    fun ClearRow(field: String) = Row(Modifier.clip(RoundedCornerShape(8.dp)).clickable { cleared = if (field in cleared) cleared - field else cleared + field }.padding(end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Checkbox(field in cleared, { cleared = if (it) cleared + field else cleared - field })
+        Text("Clear it", style = MaterialTheme.typography.bodySmall)
+    }
+
+    @Composable
+    fun TextRow(field: String, label: String, suggestions: List<String>, max: Int) = Column {
+        val text = values[field].orEmpty()
+        val off = field in cleared
+        OutlinedTextField(if (off) "" else text, { values = values + (field to it.take(max)) }, label = { Text(label) }, enabled = !off, singleLine = true, modifier = Modifier.fillMaxWidth())
+        val matches = if (off || text.isBlank()) emptyList() else suggestions.filter { it.contains(text.trim(), ignoreCase = true) && !it.equals(text.trim(), ignoreCase = true) }.take(4)
+        matches.forEach { m -> Text(m, Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).clickable { values = values + (field to m) }.padding(horizontal = 14.dp, vertical = 10.dp), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary) }
+        ClearRow(field)
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss, title = { Text("Edit ${plural(count, "document")}") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("Only what you fill in changes. New names are created for you.", style = MaterialTheme.typography.bodySmall)
+                TextRow("correspondent_name", "Who are they from?", senders.data.orEmpty(), 100)
+                TextRow("document_type_name", "What are they?", types.data.orEmpty(), 100)
+                val date = values["document_date"].orEmpty()
+                val noDate = "document_date" in cleared
+                FieldButton("Date on the documents", if (noDate || date.isBlank()) "Not set" else formatDate(date, me.dateFormat), Icons.Outlined.CalendarMonth, !noDate, onClear = if (date.isNotBlank() && !noDate) ({ values = values - "document_date" }) else null) { picking = true }
+                ClearRow("document_date")
+                TextRow("physical_location", "Where are the paper originals?", emptyList(), 200)
+            }
+        },
+        confirmButton = { TextButton({ onDismiss(); onApply(update) }, enabled = update.isNotEmpty()) { Text("Apply") } },
+        dismissButton = { TextButton(onDismiss) { Text("Cancel") } },
+    )
+    if (picking) {
+        val st = rememberDatePickerState()
+        DatePickerDialog(onDismissRequest = { picking = false }, confirmButton = {
+            TextButton({
+                picking = false
+                st.selectedDateMillis?.let { values = values + ("document_date" to Instant.ofEpochMilli(it).atZone(ZoneOffset.UTC).toLocalDate().toString()) }
+            }) { Text("OK") }
+        }, dismissButton = { TextButton({ picking = false }) { Text("Cancel") } }) { DatePicker(st) }
+    }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
