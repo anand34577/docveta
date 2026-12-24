@@ -5,6 +5,45 @@ All notable changes to Docveta. The format follows
 
 ## [Unreleased]
 
+## [0.19.0] - 2026-12-24
+
+### Security
+- Built with Go 1.26.12 and golang.org/x/net 0.64.0, which fix six vulnerabilities in Go's web and
+  upload handling (GO-2026-6859, 7037, 7039, 7049, 7051 and 7052). Updating is recommended.
+
+### Added
+- **Details** for a selection of documents (web and Android): set or clear the sender, type, date and
+  place of the paper originals on all of them at once, also across spaces. In the API, bulk and single
+  updates take `correspondent_name` and `document_type_name`.
+- Web: **Print** on a document (also Ctrl+P) prints the document itself, not the page around it.
+- Web: **Select all** picks every document that matches (up to 5,000), not only the ones scrolled to.
+- Web: the list view has column headings; click Title or Date to sort, or tick all that are shown.
+- Web: uploads that failed can be retried together, files already in Docveta skipped or uploaded
+  together, and the rest cancelled. The browser asks before closing the tab while files are uploading.
+- Web: an archive number can be typed in, changed or removed.
+- Web: Collections and the shortcut list are in Ctrl+K, the shortcuts also in the account menu; new
+  shortcuts G C (Collections), G T (Trash) and U (upload).
+
+### Fixed
+- Web: the copy buttons (links, text, tokens, recovery codes) and **Add to calendar** did nothing
+  when Docveta was opened over plain http, such as `http://192.168.1.10:8080`.
+- Web: documents selected before changing the space, search or filters stayed selected out of sight,
+  so a bulk action such as Delete could reach documents that weren't shown.
+- Web: typing in Ctrl+K and pressing Enter straight away opened Home or a recent document instead of
+  searching.
+- Web: a page that couldn't be loaded, for example in a tab left open during an update, says so and
+  offers to reload.
+- Web: with a notice across the top, the document page and Inbox no longer reach below the window,
+  which hid the viewer's buttons.
+- Web: a note being written is kept when looking at another tab or document, and an emptied title goes
+  back to the saved one.
+- Web: moving a document to Trash returns to the list it was opened from, with its filters.
+- Web: signing out clears everything from memory, and says so when it didn't work.
+- Text recognition workers installed with pypdf 7 failed to make a searchable PDF of a scan with a
+  cropped page.
+- Calendar files keep line breaks and backslashes, and end on the right day when the clocks change.
+- Web: changing the theme from Ctrl+K is saved to your account, and a filter with one choice shows its name.
+
 ## [0.18.1] - 2026-10-29
 
 ### Security
