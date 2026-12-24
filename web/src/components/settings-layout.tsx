@@ -1,6 +1,6 @@
 import * as React from "react";
 import { Link } from "@tanstack/react-router";
-import { cn, usePageTitle } from "@/lib/utils";
+import { cn, copyText, usePageTitle } from "@/lib/utils";
 import { Card, useScrollEdges } from "./ui/misc";
 
 export interface SectionDef {
@@ -78,8 +78,7 @@ export function SecretReveal({ label, value }: { label: string; value: string })
         <button
           className="shrink-0 rounded-md border border-border bg-surface px-2.5 py-1.5 text-xs hover:bg-surface-2"
           onClick={() => {
-            void navigator.clipboard.writeText(value);
-            setCopied(true);
+            void copyText(value).then(setCopied);
           }}
         >
           {copied ? "Copied" : "Copy"}

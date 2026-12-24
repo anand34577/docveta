@@ -7,12 +7,14 @@ import { CloudOff } from "lucide-react";
 import { errorMessage } from "@/lib/api";
 import { Button } from "@/components/ui/button";
 import { EmptyState, Skeleton, Spinner } from "@/components/ui/misc";
-import { DocumentCard, DocumentRow } from "./doc-items";
+import { DocumentCard, DocumentListHeader, DocumentRow } from "./doc-items";
 
 interface Props {
   query: DocQuery;
   layout: "grid" | "list";
   empty: React.ReactNode;
+  /** Sort chosen from the list's column headings. */
+  onSort: (sort: string | undefined) => void;
   onLoaded?: (info: { total?: number; totalCapped?: boolean; items: Document[]; facets?: Facets; mode?: string }) => void;
 }
 
@@ -33,7 +35,7 @@ function useElementWidth(el: HTMLElement | null) {
  * Virtualized, infinitely scrolling document results. Only visible rows are rendered,
  * so 10k+ documents scroll smoothly on phones.
  */
-export function DocumentResults({ query, layout, empty, onLoaded }: Props) {
+export function DocumentResults({ query, layout, empty, onSort, onLoaded }: Props) {
   const res = useDocuments(query, { refetchWhileProcessing: true });
   const items = React.useMemo(() => res.data?.pages.flatMap((p) => p.items) ?? [], [res.data]);
   const total = res.data?.pages[0]?.total;
@@ -42,7 +44,7 @@ export function DocumentResults({ query, layout, empty, onLoaded }: Props) {
   const mode = res.data?.pages[0]?.mode;
   const { ids, toggle, set } = useSelection();
   const selecting = ids.size > 0;
-  const lastClicked = React.useRef<number | null>(null);
+  const lastClicked = React.useRef<string | null>(null); // the document, as its place changes when the list does
 
   React.useEffect(() => {
     onLoaded?.({ total, totalCapped, items, facets, mode });
@@ -84,13 +86,14 @@ export function DocumentResults({ query, layout, empty, onLoaded }: Props) {
 
   const onToggle = (index: number) => (e: React.MouseEvent | React.KeyboardEvent) => {
     e.stopPropagation();
-    if (e.shiftKey && lastClicked.current !== null) {
-      const [a, b] = [Math.min(lastClicked.current, index), Math.max(lastClicked.current, index)];
+    const from = items.findIndex((d) => d.id === lastClicked.current);
+    if (e.shiftKey && from >= 0) {
+      const [a, b] = [Math.min(from, index), Math.max(from, index)];
       set([...new Set([...ids, ...items.slice(a, b + 1).map((d) => d.id)])]);
     } else {
       toggle(items[index].id);
     }
-    lastClicked.current = index;
+    lastClicked.current = items[index].id;
   };
 
   if (res.isLoading) {
@@ -127,39 +130,50 @@ export function DocumentResults({ query, layout, empty, onLoaded }: Props) {
   }
   if (items.length === 0) return <>{empty}</>;
 
+  const chosen = layout === "list" ? items.filter((d) => ids.has(d.id)).length : 0;
   return (
-    <div ref={setList} className={layout === "grid" ? "page-x" : "border-t border-border"}>
-      <div style={{ height: virtualizer.getTotalSize(), position: "relative" }}>
-        {vItems.map((row) => {
-          const start = row.index * cols;
-          const rowItems = items.slice(start, start + cols);
-          return (
-            <div
-              key={row.key}
-              data-index={row.index}
-              ref={virtualizer.measureElement}
-              style={{ position: "absolute", top: 0, left: 0, width: "100%", transform: `translateY(${row.start - margin}px)` }}
-            >
-              {layout === "grid" ? (
-                <div className="grid gap-4 pb-4" style={{ gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))` }}>
-                  {rowItems.map((d, i) => (
-                    <DocumentCard key={d.id} doc={d} selected={ids.has(d.id)} selecting={selecting} onToggle={onToggle(start + i)} query={query.q} />
-                  ))}
-                </div>
-              ) : (
-                rowItems.map((d, i) => (
-                  <DocumentRow key={d.id} doc={d} selected={ids.has(d.id)} selecting={selecting} onToggle={onToggle(start + i)} query={query.q} />
-                ))
-              )}
-            </div>
-          );
-        })}
-      </div>
-      {res.isFetchingNextPage && (
-        <div className="flex justify-center py-6">
-          <Spinner />
-        </div>
+    <>
+      {layout === "list" && (
+        <DocumentListHeader
+          sort={query.sort}
+          onSort={onSort}
+          checked={chosen === 0 ? false : chosen === items.length ? true : "indeterminate"}
+          onCheckAll={() => set(chosen === items.length ? [] : items.map((d) => d.id))}
+        />
       )}
-    </div>
+      <div ref={setList} className={layout === "grid" ? "page-x" : "border-t border-border sm:border-t-0"}>
+        <div style={{ height: virtualizer.getTotalSize(), position: "relative" }}>
+          {vItems.map((row) => {
+            const start = row.index * cols;
+            const rowItems = items.slice(start, start + cols);
+            return (
+              <div
+                key={row.key}
+                data-index={row.index}
+                ref={virtualizer.measureElement}
+                style={{ position: "absolute", top: 0, left: 0, width: "100%", transform: `translateY(${row.start - margin}px)` }}
+              >
+                {layout === "grid" ? (
+                  <div className="grid gap-4 pb-4" style={{ gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))` }}>
+                    {rowItems.map((d, i) => (
+                      <DocumentCard key={d.id} doc={d} selected={ids.has(d.id)} selecting={selecting} onToggle={onToggle(start + i)} query={query.q} />
+                    ))}
+                  </div>
+                ) : (
+                  rowItems.map((d, i) => (
+                    <DocumentRow key={d.id} doc={d} selected={ids.has(d.id)} selecting={selecting} onToggle={onToggle(start + i)} query={query.q} />
+                  ))
+                )}
+              </div>
+            );
+          })}
+        </div>
+        {res.isFetchingNextPage && (
+          <div className="flex justify-center py-6">
+            <Spinner />
+          </div>
+        )}
+      </div>
+    </>
   );
 }

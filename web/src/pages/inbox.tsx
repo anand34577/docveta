@@ -151,7 +151,7 @@ export function InboxPage() {
 
   if (res.isLoading) {
     return (
-      <div className="flex lg:h-[calc(100dvh-3.5rem)]">
+      <div className="flex lg:h-full">
         <div className="w-full space-y-px border-r border-border lg:w-[280px] 2xl:w-[360px]">
           <Skeleton className="m-4 h-7 w-32" />
           {Array.from({ length: 6 }).map((_, i) => (
@@ -189,7 +189,7 @@ export function InboxPage() {
   }
 
   return (
-    <div className="flex lg:h-[calc(100dvh-3.5rem)]">
+    <div className="flex lg:h-full">
       <div className="flex w-full flex-col border-r border-border lg:w-[280px] lg:shrink-0 2xl:w-[360px]">
         <div className="flex min-h-14 items-center justify-between gap-2 border-b border-border px-4 py-2">
           <div className="min-w-0">
@@ -197,10 +197,11 @@ export function InboxPage() {
               Inbox
               <span className="rounded-full bg-accent-soft px-2 text-sm tabular-nums text-accent-soft-fg">{formatCount(total)}</span>
             </h1>
-            <p className="mt-0.5 text-xs text-muted">{isDesktop && index >= 0 ? `${formatCount(index + 1)} of ${formatCount(total)} · check and mark reviewed` : "Check what Docveta filled in"}</p>
+            <p className="mt-0.5 text-xs text-muted">{isDesktop && index >= 0 ? `${formatCount(index + 1)} of ${formatCount(total)}` : "Check what Docveta filled in"}</p>
           </div>
           <Button size="sm" variant="ghost" onClick={reviewAll} title="Mark everything in the Inbox as reviewed">
-            <CheckCheck /> Mark all reviewed
+            <CheckCheck /> <span className="lg:hidden 2xl:inline">Mark all reviewed</span>
+            <span className="hidden lg:inline 2xl:hidden">Mark all</span>
           </Button>
         </div>
         <ul ref={list} className="flex-1 overflow-y-auto scrollbar-thin" role="listbox" aria-label="Documents to review">

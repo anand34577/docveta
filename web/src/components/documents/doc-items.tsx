@@ -1,24 +1,25 @@
 import * as React from "react";
 import { Link } from "@tanstack/react-router";
-import { AlertCircle, FileImage, FileText, FileType2, Loader2, Lock, MessageSquare } from "lucide-react";
+import { AlertCircle, ArrowDown, ArrowUp, FileImage, FileText, FileType2, Loader2, Lock, MessageSquare } from "lucide-react";
 import { cn, fileKind, formatDocDate, spaceDot, spaceLabel } from "@/lib/utils";
 import { useCurrentUser } from "@/components/app-shell";
 import type { Document, Segment } from "@/lib/types";
 import { Checkbox, TagChip } from "@/components/ui/misc";
 
 export function Thumbnail({ doc, className }: { doc: Document; className?: string }) {
-  const [failed, setFailed] = React.useState(false);
+  const src = `/api/v1/documents/${doc.id}/thumbnail?v=${doc.version}`;
+  const [failed, setFailed] = React.useState(""); // the address that didn't load: a new version is tried again
   const kind = fileKind(doc.mime_type);
   const Icon = kind === "image" ? FileImage : kind === "text" ? FileType2 : FileText;
   return (
     <div className={cn("relative overflow-hidden bg-surface-2", className)}>
-      {doc.has_thumbnail && !failed ? (
+      {doc.has_thumbnail && failed !== src ? (
         <img
-          src={`/api/v1/documents/${doc.id}/thumbnail?v=${doc.version}`}
+          src={src}
           alt=""
           loading="lazy"
           decoding="async"
-          onError={() => setFailed(true)}
+          onError={() => setFailed(src)}
           className="size-full object-cover object-top"
         />
       ) : (
@@ -184,6 +185,40 @@ export function DocumentCard({ doc, selected, selecting, onToggle, query }: Item
         <StatusBadge doc={doc} />
       </div>
       {doc.inbox && doc.status === "ready" && <NewBadge className="absolute right-2 top-2 shadow-sm" />}
+    </div>
+  );
+}
+
+/** Column headings above the rows of {@link DocumentRow}; the same widths. Title and Date sort. */
+export function DocumentListHeader({ sort, onSort, checked, onCheckAll }: { sort?: string; onSort: (sort: string | undefined) => void; checked: boolean | "indeterminate"; onCheckAll: () => void }) {
+  const me = useCurrentUser();
+  // First click: the useful direction (A to Z, newest first); then the other way; then off.
+  const sortable = (label: string, first: string, second: string, className: string) => {
+    const on = sort === first || sort === second;
+    const Icon = sort?.startsWith("-") ? ArrowDown : ArrowUp;
+    return (
+      <button
+        type="button"
+        onClick={() => onSort(sort === first ? second : sort === second ? undefined : first)}
+        className={cn("flex items-center gap-1 rounded hover:text-fg", on && "text-fg", className)}
+        aria-label={on ? `${label}, sorted ${sort?.startsWith("-") ? "descending" : "ascending"}` : `Sort by ${label.toLowerCase()}`}
+      >
+        {label} {on && <Icon className="size-3" />}
+      </button>
+    );
+  };
+  return (
+    <div className="sticky top-0 z-10 hidden items-center gap-3 border-y border-border bg-bg page-x py-2 text-xs font-medium text-muted sm:flex">
+      <Checkbox checked={checked} onCheckedChange={onCheckAll} aria-label="Select all shown" />
+      <div className="flex min-w-0 flex-1 items-center gap-3">
+        <div className="min-w-[14rem] flex-1">{sortable("Title", "title", "-title", "")}</div>
+        <div className="hidden w-36 shrink-0 lg:block">From</div>
+        <div className="hidden w-28 shrink-0 2xl:block">Type</div>
+        <div className="hidden w-44 shrink-0 xl:block">Tags</div>
+        <div className="hidden w-28 shrink-0 2xl:block">{me.spaces.length > 1 && "Space"}</div>
+        <div className="flex w-24 shrink-0 justify-end">{sortable("Date", "-date", "date", "")}</div>
+        <div className="w-8 shrink-0" />
+      </div>
     </div>
   );
 }

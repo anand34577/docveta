@@ -5,7 +5,7 @@ import { toast } from "sonner";
 import { api, errorMessage } from "@/lib/api";
 import { useShares } from "@/lib/queries";
 import type { Share } from "@/lib/types";
-import { formatDateTime, timeAgo } from "@/lib/utils";
+import { copyText, formatDateTime, timeAgo } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Field, Input, Select } from "@/components/ui/input";
 import { Badge, Checkbox, Skeleton } from "@/components/ui/misc";
@@ -21,6 +21,8 @@ export function ShareDialog({ docId, title, onClose }: { docId: string; title: s
   const [download, setDownload] = React.useState(true);
   const [busy, setBusy] = React.useState(false);
   const [fresh, setFresh] = React.useState<string | null>(null);
+  const [copied, setCopied] = React.useState(false);
+  const copy = async (text: string) => setCopied(await copyText(text));
 
   const create = async () => {
     setBusy(true);
@@ -74,7 +76,7 @@ export function ShareDialog({ docId, title, onClose }: { docId: string; title: s
           {fresh && (
             <div className="rounded-lg border border-success/40 bg-success-soft p-3">
               <div className="flex items-center gap-2 text-[13px] font-medium text-success">
-                <Check className="size-4" /> Link created and copied
+                <Check className="size-4" /> {copied ? "Link created and copied" : "Link created"}
               </div>
               <div className="mt-2 flex gap-2">
                 <Input readOnly value={fresh} onFocus={(e) => e.currentTarget.select()} className="font-mono text-xs" />
@@ -122,12 +124,4 @@ export function ShareDialog({ docId, title, onClose }: { docId: string; title: s
       </DialogContent>
     </Dialog>
   );
-}
-
-async function copy(text: string) {
-  try {
-    await navigator.clipboard.writeText(text);
-  } catch {
-    /* clipboard blocked: the field is selectable */
-  }
 }

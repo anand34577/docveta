@@ -8,6 +8,7 @@ import { formatBytes, formatDateTime, spaceLabel } from "@/lib/utils";
 import { Field, Input, Select } from "@/components/ui/input";
 import { EntityPicker } from "@/components/ui/entity-picker";
 import { Button } from "@/components/ui/button";
+import { prompt } from "@/components/ui/confirm";
 import { DateInput } from "@/components/ui/date-input";
 import { useCurrentUser } from "@/components/app-shell";
 import { api } from "@/lib/api";
@@ -81,7 +82,8 @@ export function MetadataPanel({ doc }: { doc: Document }) {
   }, [title]);
   const saveTitleNow = () => {
     clearTimeout(titleTimer.current);
-    saveTitle(title.trim());
+    if (title.trim()) saveTitle(title.trim());
+    else setTitle(doc.title); // a document always has a title
   };
 
   const assignASN = async () => {
@@ -92,6 +94,14 @@ export function MetadataPanel({ doc }: { doc: Document }) {
     } catch (e) {
       toast.error(errorMessage(e));
     }
+  };
+
+  // For a number written down wrongly, or paper that already has one.
+  const editASN = async () => {
+    const text = await prompt({ title: "Archive number", body: "The number written on the paper original. No two documents can have the same one.", defaultValue: String(doc.asn ?? ""), confirmLabel: "Save" });
+    if (text === null) return;
+    if (!/^[1-9]\d{0,14}$/.test(text)) return void toast.error("Use a whole number, like 128");
+    if (Number(text) !== doc.asn) await save({ asn: Number(text) });
   };
 
   return (
@@ -224,12 +234,27 @@ export function MetadataPanel({ doc }: { doc: Document }) {
             {doc.asn ? (
               <div className="flex items-center gap-2 text-sm">
                 <Hash className="size-4 text-subtle" />
-                <span className="font-mono">{doc.asn}</span>
+                <span className="flex-1 font-mono">{doc.asn}</span>
+                {canEdit && (
+                  <>
+                    <Button size="sm" variant="ghost" onClick={editASN}>
+                      Change
+                    </Button>
+                    <Button size="sm" variant="ghost" onClick={() => save({ asn: null })}>
+                      Remove
+                    </Button>
+                  </>
+                )}
               </div>
             ) : (
-              <Button size="sm" disabled={!canEdit} onClick={assignASN}>
-                Assign next number
-              </Button>
+              <div className="flex gap-2">
+                <Button size="sm" disabled={!canEdit} onClick={assignASN}>
+                  Assign next number
+                </Button>
+                <Button size="sm" variant="ghost" disabled={!canEdit} onClick={editASN}>
+                  Enter one…
+                </Button>
+              </div>
             )}
           </div>
         </div>

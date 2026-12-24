@@ -9,6 +9,7 @@ import {
   Home,
   Library,
   Inbox,
+  Keyboard,
   LogOut,
   Menu,
   Monitor,
@@ -23,13 +24,14 @@ import {
   Upload,
   User,
 } from "lucide-react";
-import { useQueryClient } from "@tanstack/react-query";
-import { api, setUnauthorizedHandler } from "@/lib/api";
-import { nameSearch, useAIEnabled, useDocumentTypes, useMe, useSavedViews, useStats, useStatus } from "@/lib/queries";
+import { toast } from "sonner";
+import { api, ApiError, errorMessage, setUnauthorizedHandler } from "@/lib/api";
+import { nameSearch, saveTheme, useAIEnabled, useDocumentTypes, useMe, useSavedViews, useStats, useStatus } from "@/lib/queries";
 import { isAuthPage, safeRedirect } from "@/lib/redirect";
 import { cn, formatCount, modKey, overlayOpen, setDateFormat, spaceDot, spaceLabel, usePageTitle } from "@/lib/utils";
 import { applyTheme, useUI } from "@/stores/ui";
-import { useUploads } from "@/stores/uploads";
+import { confirm } from "@/components/ui/confirm";
+import { activeUploads, useUploads } from "@/stores/uploads";
 import { Button } from "@/components/ui/button";
 import { Avatar, Kbd, Spinner } from "@/components/ui/misc";
 import {
@@ -141,7 +143,8 @@ function useSharedFiles() {
 function Shell() {
   const setPaletteOpen = useUI((s) => s.setPaletteOpen);
   const navigate = useNavigate();
-  const [help, setHelp] = React.useState(false);
+  const { helpOpen, setHelpOpen } = useUI();
+  const pick = useFilePicker();
   const paletteOpen = useUI((s) => s.paletteOpen);
   const [paletteLoaded, setPaletteLoaded] = React.useState(false); // cmdk is only downloaded the first time it is opened
   React.useEffect(() => {
@@ -150,7 +153,7 @@ function Shell() {
   useLiveEvents();
   useSharedFiles();
 
-  // "?" lists the shortcuts; "G" then I / D / H jumps between pages.
+  // "?" lists the shortcuts; "G" then a letter jumps between pages; "U" uploads.
   React.useEffect(() => {
     let g = 0;
     const onKey = (e: KeyboardEvent) => {
@@ -158,11 +161,14 @@ function Shell() {
       if (["INPUT", "TEXTAREA", "SELECT"].includes(t.tagName) || t.isContentEditable || e.metaKey || e.ctrlKey || e.altKey || overlayOpen()) return;
       if (e.key === "?") {
         e.preventDefault();
-        setHelp(true);
+        setHelpOpen(true);
+      } else if (e.key === "u") {
+        e.preventDefault();
+        pick();
       } else if (e.key === "g") {
         g = Date.now();
       } else if (g && Date.now() - g < 1200) {
-        const to = { i: "/inbox", d: "/documents", h: "/" }[e.key.toLowerCase()];
+        const to = { i: "/inbox", d: "/documents", h: "/", c: "/collections", t: "/trash" }[e.key.toLowerCase()];
         g = 0;
         if (to) {
           e.preventDefault();
@@ -172,7 +178,7 @@ function Shell() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [navigate]);
+  }, [navigate, pick, setHelpOpen]);
 
   React.useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -181,7 +187,7 @@ function Shell() {
         setPaletteOpen(true);
       }
       const t = e.target as HTMLElement;
-      if (e.key === "/" && !["INPUT", "TEXTAREA", "SELECT"].includes(t.tagName) && !t.isContentEditable) {
+      if (e.key === "/" && !["INPUT", "TEXTAREA", "SELECT"].includes(t.tagName) && !t.isContentEditable && !overlayOpen()) {
         e.preventDefault();
         setPaletteOpen(true);
       }
@@ -212,7 +218,7 @@ function Shell() {
       )}
       <UploadTray />
       <UploadChooser />
-      <ShortcutsHelp open={help} onOpenChange={setHelp} />
+      <ShortcutsHelp open={helpOpen} onOpenChange={setHelpOpen} />
       <DropOverlay />
     </div>
   );
@@ -448,13 +454,22 @@ export function Logo({ className }: { className?: string }) {
 function UserMenu({ compact }: { compact?: boolean }) {
   const me = useCurrentUser();
   const navigate = useNavigate();
-  const qc = useQueryClient();
+  const setHelpOpen = useUI((s) => s.setHelpOpen);
 
   const logout = async () => {
-    await api.post("/auth/logout").catch(() => undefined);
-    qc.clear();
+    const uploads = useUploads.getState();
+    const active = activeUploads(uploads.items);
+    if (active && !(await confirm({ title: "Sign out while files are uploading?", body: `${active} file${active === 1 ? " hasn't" : "s haven't"} finished and won't be saved.`, confirmLabel: "Sign out", destructive: true }))) return;
+    try {
+      await api.post("/auth/logout");
+    } catch (e) {
+      // Already signed out is fine; anything else means this browser is still signed in.
+      if (!(e instanceof ApiError && e.status === 401)) return void toast.error("Couldn't sign out", { description: errorMessage(e) });
+    }
+    uploads.cancelAll();
     clearRecent();
-    navigate({ to: "/login" });
+    // A full load, so nothing of this person's stays in memory for the next one.
+    window.location.assign("/login");
   };
   return (
     <DropdownMenu>
@@ -491,6 +506,11 @@ function UserMenu({ compact }: { compact?: boolean }) {
           <ThemePicker />
         </div>
         <DropdownMenuSeparator />
+        {!compact && (
+          <DropdownMenuItem onSelect={() => setHelpOpen(true)}>
+            <Keyboard /> <span className="flex-1">Keyboard shortcuts</span> <Kbd>?</Kbd>
+          </DropdownMenuItem>
+        )}
         <DropdownMenuItem onSelect={logout}>
           <LogOut /> Sign out
         </DropdownMenuItem>
@@ -501,7 +521,7 @@ function UserMenu({ compact }: { compact?: boolean }) {
 
 /** Light / dark / auto, saved locally and to the account. Used in the account menu and Settings. */
 export function ThemePicker() {
-  const { theme, setTheme } = useUI();
+  const theme = useUI((s) => s.theme);
   React.useEffect(() => applyTheme(theme), [theme]);
   return (
     <div className="grid grid-cols-3 gap-1" role="radiogroup" aria-label="Theme">
@@ -516,10 +536,7 @@ export function ThemePicker() {
           key={t}
           role="radio"
           aria-checked={theme === t}
-          onClick={() => {
-            setTheme(t);
-            api.patch("/me", { theme: t }).catch(() => undefined);
-          }}
+          onClick={() => saveTheme(t)}
           className={cn(
             "flex flex-col items-center gap-1 rounded-md border border-transparent py-2 text-xs text-muted hover:bg-surface-2 [&_svg]:size-4",
             theme === t && "border-border bg-surface-2 font-medium text-fg",

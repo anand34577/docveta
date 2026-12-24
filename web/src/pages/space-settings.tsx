@@ -4,7 +4,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { FileType, ListChecks, Merge, Pencil, Plus, ScanLine, Settings2, Sparkles, Tags, Trash2, UserPlus, Users, Wand2, Workflow } from "lucide-react";
 import { toast } from "sonner";
 import { api, ApiError, errorMessage } from "@/lib/api";
-import { keys, useDirectory, useTaxonomy } from "@/lib/queries";
+import { invalidateDocuments, keys, useDirectory, useTaxonomy } from "@/lib/queries";
 import type { MatchAlgorithm, Member, Space, SpaceRole, TaxonomyItem, TaxonomyKind } from "@/lib/types";
 import { cn, colorNames, compareNames, formatCount, tagDot } from "@/lib/utils";
 import { useCurrentUser } from "@/components/app-shell";
@@ -291,7 +291,9 @@ function Vocabulary({ space, kind }: { space: Space; kind: TaxonomyKind }) {
       return;
     try {
       await api.del(`/${kind}/${it.id}`);
+      setSelected((s) => s.filter((x) => x !== it.id));
       qc.invalidateQueries({ queryKey: ["taxonomy", kind] });
+      invalidateDocuments(qc);
     } catch (e) {
       toast.error(errorMessage(e));
     }
@@ -304,6 +306,7 @@ function Vocabulary({ space, kind }: { space: Space; kind: TaxonomyKind }) {
       await api.post(`/${kind}/${target}/merge`, { source_ids: rest });
       setSelected([]);
       qc.invalidateQueries({ queryKey: ["taxonomy", kind] });
+      invalidateDocuments(qc);
       toast.success("Merged");
     } catch (e) {
       toast.error(errorMessage(e));

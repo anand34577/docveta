@@ -13,6 +13,9 @@ const groups: { title: string; rows: [string[], string][] }[] = [
       [["G", "I"], "Go to Inbox"],
       [["G", "D"], "Go to all documents"],
       [["G", "H"], "Go to Home"],
+      [["G", "C"], "Go to Collections"],
+      [["G", "T"], "Go to Trash"],
+      [["U"], "Upload documents"],
     ],
   },
   {
@@ -29,7 +32,9 @@ const groups: { title: string; rows: [string[], string][] }[] = [
     title: "Documents",
     rows: [
       [["J"], "Next document (on a document page)"],
-      [["K"], "Previous document"],
+      [["K"], "Previous document (on a document page)"],
+      [[modKey, "P"], "Print the document"],
+      [[modKey, "F"], "Find in the document"],
       [["Esc"], "Clear the selection"],
       [[modKey, "click"], "Add to the selection"],
       [["Shift", "click"], "Select a range"],
@@ -48,7 +53,7 @@ export function ShortcutsHelp({ open, onOpenChange }: { open: boolean; onOpenCha
               <h3 className="mb-2 text-xs font-semibold uppercase tracking-wider text-subtle">{g.title}</h3>
               <ul className="space-y-1.5">
                 {g.rows.map(([keys, what]) => (
-                  <li key={what} className="flex items-center justify-between gap-4 text-sm">
+                  <li key={keys.join() + what} className="flex items-center justify-between gap-4 text-sm">
                     <span>{what}</span>
                     <span className="flex shrink-0 items-center gap-1">
                       {keys.map((k, i) => (

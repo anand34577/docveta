@@ -55,7 +55,7 @@ function FieldEditor({ docTitle, field, value, canEdit, onSave }: { docTitle: st
                 {field.remind && (
                   <>
                     <BellRing className="size-3.5 shrink-0 text-accent" />
-                    <span className="truncate">Reminds {field.remind_days.map((d) => (d ? `${d}d` : "on the day")).join(", ")} before</span>
+                    <span className="truncate">{remindText(field.remind_days)}</span>
                   </>
                 )}
               </span>
@@ -126,6 +126,12 @@ function FieldEditor({ docTitle, field, value, canEdit, onSave }: { docTitle: st
         </Field>
       );
   }
+}
+
+/** "Reminds 30d, 7d before and on the day". */
+function remindText(days: number[]): string {
+  const before = days.filter((d) => d > 0).map((d) => `${d}d`).join(", ");
+  return ["Reminds", before && `${before} before`, before && days.includes(0) && "and", days.includes(0) && "on the day"].filter(Boolean).join(" ");
 }
 
 function display(v: unknown): string {

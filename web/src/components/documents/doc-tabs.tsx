@@ -4,7 +4,7 @@ import { AtSign, Copy, History, MessageSquare, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { api, errorMessage } from "@/lib/api";
 import { keys, useDirectory, useHistory, useNotes, usePages } from "@/lib/queries";
-import { formatDateTime, timeAgo } from "@/lib/utils";
+import { copyText, formatDateTime, timeAgo } from "@/lib/utils";
 import { Avatar, EmptyState, Skeleton } from "@/components/ui/misc";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/input";
@@ -30,11 +30,19 @@ function renderBody(body: string) {
   return out;
 }
 
+/** Notes being written, by document: kept when looking at another tab or document and coming back. */
+const drafts = new Map<string, string>();
+
 export function NotesTab({ id }: { id: string }) {
   const notes = useNotes(id);
   const dir = useDirectory();
   const qc = useQueryClient();
-  const [body, setBody] = React.useState("");
+  const [body, setText] = React.useState(() => drafts.get(id) ?? "");
+  const setBody = (text: string) => {
+    setText(text);
+    if (text.trim()) drafts.set(id, text);
+    else drafts.delete(id);
+  };
   const [busy, setBusy] = React.useState(false);
   const ref = React.useRef<HTMLTextAreaElement>(null);
 
@@ -155,10 +163,10 @@ function describe(action: string, d: Record<string, unknown>): string | null {
         .map((k) => k.replace(/_ids?$/, "").replace(/_/g, " "))
         .join(", ");
     case "text_extracted":
-      return `${d.pages ?? "?"} page(s) via ${d.engine ?? "?"}`;
+      return `${d.pages ?? "?"} page${d.pages === 1 ? "" : "s"} via ${d.engine ?? "?"}`;
     case "auto_classified":
       return Object.entries(d)
-        .map(([k, v]) => `${k.replace("_", " ")}: ${Array.isArray(v) ? v.join(", ") : v}`)
+        .map(([k, v]) => `${k.replaceAll("_", " ")}: ${Array.isArray(v) ? v.join(", ") : v}`)
         .join(" · ");
     case "processing_failed":
       return String(d.error ?? "");
@@ -224,7 +232,7 @@ export function TextTab({ id }: { id: string }) {
         <Button
           size="sm"
           variant="ghost"
-          onClick={() => navigator.clipboard.writeText(all).then(() => toast.success("Text copied"), () => toast.error("Couldn't copy the text"))}
+          onClick={() => copyText(all).then((ok) => (ok ? toast.success("Text copied") : toast.error("Couldn't copy the text")))}
         >
           <Copy /> Copy all
         </Button>

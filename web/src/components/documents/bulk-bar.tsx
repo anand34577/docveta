@@ -1,19 +1,20 @@
 import * as React from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { CheckCheck, Combine, Download, FolderInput, FolderMinus, Library, MoreHorizontal, RotateCcw, RotateCw, Sparkles, Tag, Trash2, X } from "lucide-react";
+import { CheckCheck, Combine, Download, FilePenLine, FolderInput, FolderMinus, Library, MoreHorizontal, RotateCcw, RotateCw, Sparkles, Tag, Trash2, X } from "lucide-react";
 import { toast } from "sonner";
 import { api, downloadZip, errorMessage, ZIP_MAX } from "@/lib/api";
-import { invalidateDocuments, useAIEnabled, useTaxonomy } from "@/lib/queries";
+import { docParams, invalidateDocuments, useAIEnabled, useTaxonomy } from "@/lib/queries";
 import { useSelection } from "@/stores/ui";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogFooter, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/overlay";
 import { Field, Input, Select } from "@/components/ui/input";
 import { SuggestInput } from "@/components/ui/suggest-input";
+import { DateInput } from "@/components/ui/date-input";
 import { Checkbox, TagChip, useScrollEdges } from "@/components/ui/misc";
 import { confirm } from "@/components/ui/confirm";
 import { useCurrentUser } from "@/components/app-shell";
-import { formatCount, overlayOpen, spaceLabel } from "@/lib/utils";
-import type { Collection, Document } from "@/lib/types";
+import { compareNames, formatCount, overlayOpen, spaceLabel } from "@/lib/utils";
+import type { Collection, DocQuery, Document, DocumentList, TaxonomyKind } from "@/lib/types";
 import { AddToCollectionDialog } from "@/components/collections";
 
 interface BulkResult {
@@ -36,11 +37,35 @@ async function bulkInChunks(ids: string[], action: string, update: Record<string
   return res;
 }
 
+/** The most documents "Select all" picks: beyond this, narrow the list down first. */
+const SELECT_MAX = 5000;
+
+/** Every document the list matches (up to SELECT_MAX), not just the ones scrolled to so far. */
+async function matchingIds(query: DocQuery): Promise<string[]> {
+  const ids = new Set<string>();
+  let cursor: string | null | undefined;
+  do {
+    const page: DocumentList = await api.get("/documents", { ...docParams(query, cursor), limit: 200, total: "false" });
+    for (const d of page.items) ids.add(d.id);
+    cursor = page.next_cursor;
+  } while (cursor && ids.size < SELECT_MAX);
+  return [...ids].slice(0, SELECT_MAX);
+}
+
+interface BulkBarProps {
+  items: Document[]; // loaded so far
+  total?: number; // all that match
+  query: DocQuery;
+  trash?: boolean;
+  collection?: Collection;
+}
+
 /** Floating action bar for selected documents. */
-export function BulkBar({ items, trash, collection }: { items: Document[]; trash?: boolean; collection?: Collection }) {
+export function BulkBar({ items, total, query, trash, collection }: BulkBarProps) {
   const { ids, clear, set } = useSelection();
   const qc = useQueryClient();
-  const [dialog, setDialog] = React.useState<null | "tags" | "move" | "merge" | "collect">(null);
+  const [dialog, setDialog] = React.useState<null | "details" | "tags" | "move" | "merge" | "collect">(null);
+  const [selecting, setSelecting] = React.useState(false);
   const [busy, setBusy] = React.useState(false);
   const bar = useScrollEdges<HTMLDivElement>();
   const selected = items.filter((d) => ids.has(d.id));
@@ -55,7 +80,26 @@ export function BulkBar({ items, trash, collection }: { items: Document[]; trash
     return () => window.removeEventListener("keydown", onKey);
   }, [n, clear, dialog]);
 
+  const shown = JSON.stringify(query);
+  const shownNow = React.useRef(shown);
+  shownNow.current = shown;
+
   if (n === 0) return null;
+
+  const selectable = Math.min(Math.max(total ?? 0, items.length), SELECT_MAX);
+  const selectAll = async () => {
+    if (selectable <= items.length) return set(items.slice(0, selectable).map((d) => d.id));
+    setSelecting(true);
+    try {
+      const all = await matchingIds(query);
+      // The list may have changed, or the selection been cleared, while asking.
+      if (shownNow.current === shown && useSelection.getState().ids.size > 0) set(all);
+    } catch (e) {
+      toast.error(errorMessage(e));
+    } finally {
+      setSelecting(false);
+    }
+  };
 
   const run = async (action: string, update?: Record<string, unknown>, success?: string) => {
     setBusy(true);
@@ -94,14 +138,14 @@ export function BulkBar({ items, trash, collection }: { items: Document[]; trash
 
   return (
     <>
-      <div ref={bar} className="fixed inset-x-3 bottom-20 z-40 mx-auto flex max-w-2xl items-center gap-1 scroll-x rounded-xl border border-border bg-surface p-1.5 shadow-lg animate-pop lg:bottom-6">
+      <div ref={bar} className="fixed inset-x-3 bottom-20 z-40 mx-auto flex max-w-3xl items-center gap-1 scroll-x rounded-xl border border-border bg-surface p-1.5 shadow-lg animate-pop lg:bottom-6">
         <Button size="sm" variant="ghost" onClick={clear} aria-label="Clear selection">
           <X />
         </Button>
         <span className="whitespace-nowrap px-1 text-sm font-medium">{formatCount(n)} selected</span>
-        {items.length > n && (
-          <Button size="sm" variant="link" className="px-2" onClick={() => set(items.map((d) => d.id))}>
-            Select all {items.length}
+        {selectable > n && (
+          <Button size="sm" variant="link" className="px-2" loading={selecting} onClick={selectAll}>
+            {(total ?? 0) > SELECT_MAX ? "Select first" : "Select all"} {formatCount(selectable)}
           </Button>
         )}
         <div className="flex-1" />
@@ -129,14 +173,9 @@ export function BulkBar({ items, trash, collection }: { items: Document[]; trash
             <Button size="sm" variant="ghost" onClick={() => setDialog("tags")}>
               <Tag /> <span className="hidden sm:inline">Tags</span>
             </Button>
-            <Button size="sm" variant="ghost" onClick={() => setDialog("move")}>
-              <FolderInput /> <span className="hidden sm:inline">Move</span>
+            <Button size="sm" variant="ghost" onClick={() => setDialog("details")} title="Set the sender, type, date or place of all of them">
+              <FilePenLine /> <span className="hidden sm:inline">Details</span>
             </Button>
-            {n > 1 && selected.every((d) => d.mime_type === "application/pdf" || d.mime_type.startsWith("image/")) && (
-              <Button size="sm" variant="ghost" onClick={() => setDialog("merge")} title="Combine into one PDF, in the order selected">
-                <Combine /> <span className="hidden sm:inline">Merge</span>
-              </Button>
-            )}
             {n === 1 ? (
               <Button size="sm" variant="ghost" asChild>
                 <a href={`/api/v1/documents/${[...ids][0]}/file?kind=original&download=1`} aria-label="Download" title="Download">
@@ -168,6 +207,14 @@ export function BulkBar({ items, trash, collection }: { items: Document[]; trash
                 <DropdownMenuItem onSelect={() => setDialog("collect")}>
                   <Library /> Add to collection
                 </DropdownMenuItem>
+                <DropdownMenuItem onSelect={() => setDialog("move")}>
+                  <FolderInput /> Move to another space
+                </DropdownMenuItem>
+                {n > 1 && selected.length === n && selected.every((d) => d.mime_type === "application/pdf" || d.mime_type.startsWith("image/")) && (
+                  <DropdownMenuItem onSelect={() => setDialog("merge")}>
+                    <Combine /> Merge into one PDF
+                  </DropdownMenuItem>
+                )}
                 {collection?.can_edit && (
                   <DropdownMenuItem
                     onSelect={async () => {
@@ -207,6 +254,7 @@ export function BulkBar({ items, trash, collection }: { items: Document[]; trash
         )}
       </div>
       {dialog === "tags" && <TagsDialog busy={busy} onClose={() => setDialog(null)} onApply={(add, remove) => run("update", { add_tag_names: add, remove_tag_names: remove })} />}
+      {dialog === "details" && <DetailsDialog count={n} busy={busy} onClose={() => setDialog(null)} onApply={(update) => run("update", update)} />}
       {dialog === "merge" && <MergeDialog ids={[...ids]} titleHint={selected[0]?.title ?? ""} onClose={() => setDialog(null)} onDone={() => { invalidateDocuments(qc); clear(); setDialog(null); }} />}
       {dialog === "collect" && <AddToCollectionDialog ids={[...ids]} onClose={() => setDialog(null)} onDone={() => { clear(); setDialog(null); }} />}
       {dialog === "move" && <MoveDialog busy={busy} onClose={() => setDialog(null)} onApply={(space) => run("update", { space_id: space }, "Moved")} />}
@@ -238,8 +286,7 @@ function TagsDialog({ busy, onClose, onApply }: { busy: boolean; onClose: () => 
 
 function TagNames({ label, value, onChange, placeholder }: { label: string; value: string[]; onChange: (v: string[]) => void; placeholder: string }) {
   const [text, setText] = React.useState("");
-  const all = useTaxonomy("tags");
-  const names = [...new Set((all.data ?? []).map((t) => t.name))].sort((x, y) => x.localeCompare(y));
+  const names = useNames("tags");
   const commit = (picked?: string) => {
     const n = (picked ?? text).trim().replace(/,$/, "").trim();
     if (n && !value.some((v) => v.toLowerCase() === n.toLowerCase())) onChange([...value, n]);
@@ -271,6 +318,85 @@ function TagNames({ label, value, onChange, placeholder }: { label: string; valu
       />
     </div>
   );
+}
+
+/** Sets the same sender, type, date or paper location on every selected document. Only what is filled in changes. */
+function DetailsDialog({ count, busy, onClose, onApply }: { count: number; busy: boolean; onClose: () => void; onApply: (update: Record<string, unknown>) => void }) {
+  const [sender, setSender] = React.useState("");
+  const [type, setType] = React.useState("");
+  const [date, setDate] = React.useState<string | null>(null);
+  const [place, setPlace] = React.useState("");
+  const [cleared, setCleared] = React.useState<Set<string>>(new Set());
+  const senders = useNames("correspondents");
+  const types = useNames("document-types");
+
+  const values: Record<string, string | null> = { correspondent_name: sender.trim(), document_type_name: type.trim(), document_date: date, physical_location: place.trim() };
+  const update: Record<string, string | null> = {};
+  for (const [key, value] of Object.entries(values)) {
+    if (cleared.has(key)) update[key] = null;
+    else if (value) update[key] = value;
+  }
+  const row = (key: string, label: string, id: string, field: React.ReactNode) => (
+    <div>
+      <div className="mb-1.5 flex items-center justify-between gap-2 text-[13px]">
+        <label htmlFor={id} className="font-medium">
+          {label}
+        </label>
+        <label className="flex items-center gap-1.5 text-xs text-muted">
+          <Checkbox
+            checked={cleared.has(key)}
+            aria-label={`Clear: ${label}`}
+            onCheckedChange={(v) => {
+              const next = new Set(cleared);
+              if (v) next.add(key);
+              else next.delete(key);
+              setCleared(next);
+            }}
+          />
+          Clear it
+        </label>
+      </div>
+      {field}
+    </div>
+  );
+  const placeholder = (key: string) => (cleared.has(key) ? "Will be cleared" : "Leave as it is");
+  return (
+    <Dialog open onOpenChange={(o) => !o && onClose()}>
+      <DialogContent title={`Edit ${formatCount(count)} document${count === 1 ? "" : "s"}`} description="Only what you fill in changes. New names are created for you." size="sm">
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            // A date that couldn't be read says so under its field; it must not be skipped quietly.
+            const bad = e.currentTarget.querySelector<HTMLElement>('[aria-invalid="true"]');
+            if (bad) bad.focus();
+            else if (Object.keys(update).length) onApply(update);
+            else toast("Fill in what should change, or tick Clear it.");
+          }}
+          className="space-y-4"
+        >
+          {row("correspondent_name", "Who are they from?", "bd-from", <SuggestInput id="bd-from" suggestions={senders} value={cleared.has("correspondent_name") ? "" : sender} disabled={cleared.has("correspondent_name")} maxLength={100} placeholder={placeholder("correspondent_name")} onChange={(e) => setSender(e.target.value)} />)}
+          {row("document_type_name", "What are they?", "bd-type", <SuggestInput id="bd-type" suggestions={types} value={cleared.has("document_type_name") ? "" : type} disabled={cleared.has("document_type_name")} maxLength={100} placeholder={placeholder("document_type_name")} onChange={(e) => setType(e.target.value)} />)}
+          {row("document_date", "Date on the documents", "bd-date", <DateInput id="bd-date" value={cleared.has("document_date") ? null : date} disabled={cleared.has("document_date")} placeholder={placeholder("document_date")} onChange={setDate} />)}
+          {row("physical_location", "Where are the paper originals?", "bd-place", <Input id="bd-place" value={cleared.has("physical_location") ? "" : place} disabled={cleared.has("physical_location")} maxLength={200} placeholder={placeholder("physical_location")} onChange={(e) => setPlace(e.target.value)} />)}
+          <DialogFooter>
+            <Button onClick={onClose}>Cancel</Button>
+            <Button type="submit" variant="primary" loading={busy}>
+              Apply
+            </Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+/** The names in use across all spaces, each once. */
+function useNames(kind: TaxonomyKind): string[] {
+  const all = useTaxonomy(kind);
+  return React.useMemo(() => {
+    const byKey = new Map((all.data ?? []).map((t) => [t.name.toLowerCase(), t.name]));
+    return [...byKey.values()].sort(compareNames);
+  }, [all.data]);
 }
 
 /** Combine the selected documents into one new PDF, in the order they were selected. */
