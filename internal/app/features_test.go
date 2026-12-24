@@ -240,6 +240,68 @@ func TestBulkTagsByName(t *testing.T) {
 	}
 }
 
+// TestBulkDetailsByName sets the sender and type of documents in different spaces at once: each
+// document gets the one with that name in its own space.
+func TestBulkDetailsByName(t *testing.T) {
+	e := newEnv(t)
+	c := e.c
+	var me struct {
+		Spaces []struct{ ID, Kind string } `json:"spaces"`
+	}
+	c.do("GET", "/api/v1/me", nil, 200, &me)
+	var personal string
+	for _, s := range me.Spaces {
+		if s.Kind == "personal" {
+			personal = s.ID
+		}
+	}
+	// Family already has the sender, spelled differently: it is used, not doubled.
+	var existing struct{ ID string }
+	c.do("POST", "/api/v1/correspondents", map[string]any{"space_id": e.family, "name": "HDFC Bank"}, 201, &existing)
+	d1 := c.upload(e.family, "one.pdf", minimalPDF("first document used for bulk details"))
+	d2 := c.upload(personal, "two.pdf", minimalPDF("second document used for bulk details"))
+	type ref struct{ ID, Name string }
+	type detail struct {
+		Correspondent *ref    `json:"correspondent"`
+		DocumentType  *ref    `json:"document_type"`
+		DocumentDate  *string `json:"document_date"`
+	}
+	bulk := func(update map[string]any) {
+		t.Helper()
+		var res struct{ Succeeded int }
+		c.do("POST", "/api/v1/documents/bulk", map[string]any{"action": "update", "ids": []string{d1.ID, d2.ID}, "update": update}, 200, &res)
+		if res.Succeeded != 2 {
+			t.Fatalf("bulk %v: %+v", update, res)
+		}
+	}
+	get := func(id string) (d detail) {
+		c.do("GET", "/api/v1/documents/"+id, nil, 200, &d)
+		return d
+	}
+
+	bulk(map[string]any{"correspondent_name": " hdfc bank ", "document_type_name": "Statement", "document_date": "2026-03-31"})
+	a, b := get(d1.ID), get(d2.ID)
+	for _, d := range []detail{a, b} {
+		if d.Correspondent == nil || d.DocumentType == nil || d.DocumentType.Name != "Statement" || d.DocumentDate == nil || *d.DocumentDate != "2026-03-31" {
+			t.Fatalf("details not set: %+v", d)
+		}
+	}
+	if a.Correspondent.ID != existing.ID {
+		t.Errorf("sender %+v, want the space's own HDFC Bank (%s)", a.Correspondent, existing.ID)
+	}
+	if b.Correspondent.ID == a.Correspondent.ID {
+		t.Error("a document got a sender from another space")
+	}
+
+	// Clearing one leaves the other alone.
+	bulk(map[string]any{"correspondent_name": nil})
+	for _, id := range []string{d1.ID, d2.ID} {
+		if d := get(id); d.Correspondent != nil || d.DocumentType == nil {
+			t.Errorf("after clearing the sender: %+v", d)
+		}
+	}
+}
+
 // TestChangeFeedAndReplay covers the sync fixes: a moved document is removed from the
 // old space's change feed, and an SSE reconnect replays missed notifications.
 func TestChangeFeedAndReplay(t *testing.T) {
