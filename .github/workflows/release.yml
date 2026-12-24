@@ -157,7 +157,8 @@ jobs:
           - { runner: windows-latest, label: windows-x64, ort: onnxruntime-directml } # any DirectX 12 GPU
           - { runner: ubuntu-22.04, label: linux-x64, ort: onnxruntime } # CPU (+ see wiki for CUDA)
           - { runner: ubuntu-22.04-arm, label: linux-arm64, ort: onnxruntime }
-          - { runner: macos-14, label: darwin-arm64, ort: onnxruntime } # Core ML: Apple GPU / Neural Engine
+          # Core ML: Apple GPU / Neural Engine. OpenCV 5.1 needs macOS 15; this one keeps 14 working.
+          - { runner: macos-15, label: darwin-arm64, ort: onnxruntime, pin: opencv-python-headless==5.0.0.93 }
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v7
@@ -177,7 +178,7 @@ jobs:
         working-directory: workers/onnx
         run: |
           set -eu
-          pip install "../sdk-python[heic,ppocr]" "${{ matrix.ort }}" pyinstaller
+          pip install "../sdk-python[heic,ppocr]" "${{ matrix.ort }}" pyinstaller ${{ matrix.pin }}
           python -m unittest test_onnx
           pyinstaller --noconfirm docveta-ocr.spec
           cp -r models dist/docveta-ocr/models
@@ -185,6 +186,15 @@ jobs:
           exe=dist/docveta-ocr/docveta-ocr; [ -f "$exe.exe" ] && exe="$exe.exe"
           "$exe" --list-devices
           "$exe" --self-test --device cpu
+      - name: Still runs on macOS 14
+        if: runner.os == 'macOS'
+        working-directory: workers/onnx/dist
+        run: |
+          find docveta-ocr -type f \( -name '*.so' -o -name '*.dylib' -o -name Python -o -name docveta-ocr \) \
+            -exec otool -l {} + | awk '
+              /^[^ ].*:$/ { file = $0 }
+              $1 == "minos" { n++; if ($2 + 0 >= 15) { print "::error::needs macOS " $2 ": " file; bad = 1 } }
+              END { print n + 0 " libraries checked"; exit bad || !n }'
       - name: Package
         shell: bash
         working-directory: workers/onnx/dist
