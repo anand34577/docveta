@@ -667,7 +667,7 @@ private fun CustomFieldEditor(f: CustomField, value: JsonElement, canEdit: Boole
 }
 
 @Composable
-private fun FieldButton(label: String, value: String, icon: androidx.compose.ui.graphics.vector.ImageVector?, enabled: Boolean, onClear: (() -> Unit)?, onClick: () -> Unit) {
+internal fun FieldButton(label: String, value: String, icon: androidx.compose.ui.graphics.vector.ImageVector?, enabled: Boolean, onClear: (() -> Unit)?, onClick: () -> Unit) {
     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable(enabled = enabled, onClick = onClick).background(MaterialTheme.colorScheme.surfaceContainer).padding(horizontal = 14.dp, vertical = 10.dp)) {
         Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Row(verticalAlignment = Alignment.CenterVertically) {

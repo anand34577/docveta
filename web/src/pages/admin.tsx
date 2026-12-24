@@ -5,7 +5,7 @@ import { Activity, Bell, Brain, Cpu, Database, FileStack, FolderSync, KeyRound, 
 import { toast } from "sonner";
 import { api, ApiError, errorMessage } from "@/lib/api";
 import type { AuditEntry, OIDCConfig, ProcessingSettings, QueueStats, ServerSettings, SMTPConfig, SystemInfo, TaskView, User, Worker } from "@/lib/types";
-import { cn, formatBytes, formatCount, formatDateTime, timeAgo } from "@/lib/utils";
+import { cn, copyText, formatBytes, formatCount, formatDateTime, timeAgo } from "@/lib/utils";
 import { useCurrentUser } from "@/components/app-shell";
 import { SecretReveal, SettingsCard, SettingsLayout } from "@/components/settings-layout";
 import { Button } from "@/components/ui/button";
@@ -620,7 +620,7 @@ function OIDCAdmin() {
             <Button
               type="button"
               variant="secondary"
-              onClick={() => navigator.clipboard?.writeText(c.redirect_uri ?? `${window.location.origin}/api/v1/auth/oidc/callback`).then(() => toast.success("Copied"), () => undefined)}
+              onClick={() => copyText(c.redirect_uri ?? `${window.location.origin}/api/v1/auth/oidc/callback`).then((ok) => ok && toast.success("Copied"))}
             >
               Copy
             </Button>

@@ -31,7 +31,7 @@ export function OcrWarning() {
     <div role="status" className="flex items-start gap-3 border-b border-warning/30 bg-warning-soft page-x py-2.5 text-sm text-warning">
       <AlertTriangle className="mt-0.5 size-4 shrink-0" />
       <p className="flex-1">
-        <span className="font-medium">No text-reading worker is connected.</span> Scans and photos will wait until one is. Documents with real text, such as most PDFs, are searchable already.{" "}
+        <span className="font-medium">No text-reading worker is connected.</span> Scans and photos will wait until one is. <span className="hidden sm:inline">Documents with real text, such as most PDFs, are searchable already. </span>
         {me.is_admin ? (
           <Link to="/admin/$section" params={{ section: "processing" }} className="font-medium underline underline-offset-2">
             Set one up

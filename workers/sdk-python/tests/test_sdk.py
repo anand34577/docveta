@@ -101,6 +101,23 @@ class SDKTest(unittest.TestCase):
         self.assertAlmostEqual(x, 100 + 0.1 * 395, delta=3)
         self.assertAlmostEqual(y, 742 - 0.135 * 542, delta=6)
 
+    def test_searchable_pdf_from_rotated_pdf(self):
+        from pypdf import PdfWriter
+
+        full = os.path.join(self.dir, "full.pdf")
+        scanned_pdf(full, 1)
+        w = PdfWriter(clone_from=full)
+        w.pages[0].rotate(90)
+        src = os.path.join(self.dir, "rotated.pdf")
+        with open(src, "wb") as f:
+            w.write(f)
+        res = self.ocr(src, "application/pdf")
+        out = os.path.join(self.dir, "out.pdf")
+        build_searchable_pdf(src, "application/pdf", res, out)
+        page = PdfReader(out).pages[0]
+        self.assertGreater(float(page.mediabox.width), float(page.mediabox.height))  # landscape, as shown
+        self.assertIn("Electricity", page.extract_text())
+
     def test_searchable_pdf_from_image_with_exif_rotation(self):
         src = os.path.join(self.dir, "photo.jpg")
         img = Image.new("RGB", (800, 600), "white")

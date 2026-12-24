@@ -1,11 +1,12 @@
 import * as React from "react";
 import { useNavigate, useParams, useRouter, useSearch } from "@tanstack/react-router";
 import { useQueryClient } from "@tanstack/react-query";
-import { ArrowLeft, CheckCheck, ChevronLeft, ChevronRight, CloudOff, Download, FileDown, LayoutGrid, Link2, MessageSquareText, MoreHorizontal, RotateCcw, ScanText, Share2, Sparkles, Trash2 } from "lucide-react";
+import { ArrowLeft, CheckCheck, ChevronLeft, ChevronRight, CloudOff, Download, FileDown, LayoutGrid, Link2, MessageSquareText, MoreHorizontal, Printer, RotateCcw, ScanText, Share2, Sparkles, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { api, errorMessage } from "@/lib/api";
 import { invalidateDocuments, useAIEnabled, useDocument, useUpdateDocument } from "@/lib/queries";
-import { cn, overlayOpen, spaceLabel, usePageTitle } from "@/lib/utils";
+import { canPrint, printDocument } from "@/lib/print";
+import { cn, copyText, overlayOpen, spaceLabel, usePageTitle } from "@/lib/utils";
 import { useCurrentUser } from "@/components/app-shell";
 import { useResultList } from "@/stores/ui";
 import { forgetDoc, rememberDoc, rememberSearch } from "@/lib/recent";
@@ -71,7 +72,7 @@ export function DocumentPage() {
       doc={doc.data}
       page={search.page}
       highlight={highlight}
-      onBack={() => (window.history.length > 1 ? router.history.back() : router.navigate({ to: "/documents" }))}
+      onBack={() => (router.history.canGoBack() ? router.history.back() : router.navigate({ to: "/documents" }))}
     />
   );
 }
@@ -139,7 +140,9 @@ export function DocumentDetail({ doc, page, highlight, onBack, onReviewed, compa
           onClick: () => api.post(`/documents/${doc.id}/restore`).then(() => invalidateDocuments(qc, doc.id), (e) => toast.error(errorMessage(e))),
         },
       });
+      // To the next document in the Inbox; otherwise back to the list it was opened from.
       if (onReviewed) onReviewed();
+      else if (onBack) onBack();
       else navigate({ to: "/documents" });
     } catch (e) {
       toast.error(errorMessage(e));
@@ -160,11 +163,22 @@ export function DocumentDetail({ doc, page, highlight, onBack, onReviewed, compa
     );
   };
   // The address of this page: it opens for people who are in the document's space.
-  const copyLink = () =>
-    navigator.clipboard.writeText(`${window.location.origin}/documents/${doc.id}`).then(
-      () => toast.success("Link copied", { description: "It opens for people who have access to this space." }),
-      () => toast.error("Couldn't copy the link"),
-    );
+  const copyLink = async () => {
+    if (await copyText(`${window.location.origin}/documents/${doc.id}`)) toast.success("Link copied", { description: "It opens for people who have access to this space." });
+    else toast.error("Couldn't copy the link");
+  };
+  const print = React.useCallback(() => void printDocument(doc).catch((e) => toast.error("Couldn't print", { description: errorMessage(e) })), [doc]);
+  // Ctrl/⌘+P prints the document, not the app around it.
+  React.useEffect(() => {
+    if (!canPrint(doc)) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey || e.key.toLowerCase() !== "p" || overlayOpen()) return;
+      e.preventDefault();
+      print();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [doc, print]);
   const reprocess = async (force: boolean) => {
     await api.post(`/documents/${doc.id}/reprocess`, undefined, { force_ocr: force }).then(
       () => {
@@ -176,7 +190,7 @@ export function DocumentDetail({ doc, page, highlight, onBack, onReviewed, compa
   };
 
   return (
-    <div className={cn("flex flex-col lg:flex-row", compact ? "h-full" : "lg:h-[calc(100dvh-3.5rem)]")}>
+    <div className={cn("flex flex-col lg:flex-row", compact ? "h-full" : "lg:h-full")}>
       <section className="flex min-h-0 min-w-0 flex-col border-border lg:flex-1 lg:border-r">
         <div className="flex h-14 shrink-0 items-center gap-2 border-b border-border bg-surface px-2 sm:px-3">
           {onBack && (
@@ -227,6 +241,11 @@ export function DocumentDetail({ doc, page, highlight, onBack, onReviewed, compa
                       <a href={`/api/v1/documents/${doc.id}/file?kind=archive&download=1`}>
                         <FileDown /> Download searchable PDF
                       </a>
+                    </DropdownMenuItem>
+                  )}
+                  {canPrint(doc) && (
+                    <DropdownMenuItem onSelect={print}>
+                      <Printer /> Print
                     </DropdownMenuItem>
                   )}
                   <DropdownMenuItem onSelect={() => setSharing(true)}>
@@ -301,10 +320,10 @@ export function DocumentDetail({ doc, page, highlight, onBack, onReviewed, compa
           </TabsList>
           <div className="p-4">
             <TabsContent value="details">
-              <MetadataPanel doc={doc} />
+              <MetadataPanel key={doc.id} doc={doc} />
             </TabsContent>
             <TabsContent value="notes">
-              <NotesTab id={doc.id} />
+              <NotesTab key={doc.id} id={doc.id} />
             </TabsContent>
             <TabsContent value="text">{tab === "text" && <TextTab id={doc.id} />}</TabsContent>
             <TabsContent value="versions">{tab === "versions" && <VersionsTab id={doc.id} canEdit={canEdit && !doc.deleted_at} />}</TabsContent>

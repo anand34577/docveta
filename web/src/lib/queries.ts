@@ -2,6 +2,7 @@ import * as React from "react";
 import { keepPreviousData, QueryClient, useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "./api";
 import { compareNames } from "./utils";
+import { useUI } from "@/stores/ui";
 import type {
   AIProvider,
   AISuggestion,
@@ -223,6 +224,12 @@ export function useChannels() {
     queryKey: keys.channels,
     queryFn: () => api.get<{ items: Channel[]; event_types: string[]; email_ready?: boolean }>("/notification-channels"),
   });
+}
+
+/** Changes the theme here and on the account, so other devices follow. */
+export function saveTheme(theme: "light" | "dark" | "system") {
+  useUI.getState().setTheme(theme);
+  api.patch("/me", { theme }).catch(() => undefined);
 }
 
 /** Invalidate everything that lists documents after a change. */

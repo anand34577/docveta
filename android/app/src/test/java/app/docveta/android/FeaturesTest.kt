@@ -15,6 +15,7 @@ import app.docveta.android.data.changePassword
 import app.docveta.android.data.datePresets
 import app.docveta.android.data.editPages
 import app.docveta.android.data.saveOidc
+import app.docveta.android.ui.bulkDetails
 import java.nio.file.Files
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonObject
@@ -251,5 +252,13 @@ class FindTest {
         val found = app.docveta.android.ui.findInPageTexts(pages, "electricity bill")
         assertEquals(listOf(0, 0, 1), found.map { it.page })
         assertTrue(app.docveta.android.ui.findInPageTexts(pages, "  ").isEmpty())
+    }
+
+    @Test
+    fun bulkDetailsSendsOnlyWhatChanges() {
+        val values = mapOf("correspondent_name" to " HDFC Bank ", "document_type_name" to "", "document_date" to "2026-03-31", "physical_location" to "Blue folder")
+        val update = bulkDetails(values, cleared = setOf("physical_location"))
+        assertEquals("""{"correspondent_name":"HDFC Bank","document_date":"2026-03-31","physical_location":null}""", update.toString())
+        assertEquals(0, bulkDetails(mapOf("document_type_name" to "  "), emptySet()).size)
     }
 }

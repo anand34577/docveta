@@ -154,17 +154,60 @@ export function browserImage(mime: string): boolean {
 }
 
 /**
+ * Copies text; false when the browser refuses. Browsers only offer the clipboard API on https
+ * and localhost, and many people open their own server as http://192.168.…, so there the older
+ * copy command does it.
+ */
+export async function copyText(text: string): Promise<boolean> {
+  try {
+    if (navigator.clipboard) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    /* not allowed: try the other way */
+  }
+  // Needs something selected; what is copied is set by the listener, so nothing visible changes
+  // and an open dialog keeps the focus.
+  const holder = document.createElement("span");
+  holder.textContent = "\u00a0";
+  holder.style.cssText = "position:fixed;opacity:0;user-select:text;-webkit-user-select:text";
+  const onCopy = (e: ClipboardEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    e.clipboardData?.setData("text/plain", text);
+  };
+  holder.addEventListener("copy", onCopy);
+  document.body.append(holder);
+  const selection = window.getSelection();
+  try {
+    selection?.removeAllRanges();
+    const range = document.createRange();
+    range.selectNodeContents(holder);
+    selection?.addRange(range);
+    return document.execCommand("copy");
+  } catch {
+    return false;
+  } finally {
+    selection?.removeAllRanges();
+    holder.remove();
+  }
+}
+
+/**
  * Saves an all-day calendar event (.ics) that Google Calendar, Outlook and phones import, with
  * an alert `alarmDays` days before (e.g. a policy's renewal date).
  */
 export function downloadIcs(o: { title: string; date: string; description?: string; url?: string; alarmDays?: number[] }) {
-  const esc = (s: string) => s.replace(/[\;,]/g, (c) => "\\" + c).replace(/\r?\n/g, "\n");
+  const esc = (s: string) => s.replace(/[\\;,]/g, (c) => "\\" + c).replace(/\r?\n/g, "\\n");
   const day = o.date.replaceAll("-", "");
-  const next = format(new Date(new Date(o.date + "T00:00:00").getTime() + 864e5), "yyyyMMdd");
+  // Counted in UTC: the night the clocks go back is 25 hours long.
+  const next = new Date(Date.parse(o.date + "T00:00:00Z") + 864e5).toISOString().slice(0, 10).replaceAll("-", "");
   const stamp = new Date().toISOString().replace(/[-:]|\.\d{3}/g, "");
+  const uid = crypto.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`; // no randomUUID over plain http
   const lines = [
     "BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Docveta//EN", "BEGIN:VEVENT",
-    `UID:${crypto.randomUUID()}@docveta`, `DTSTAMP:${stamp}`, `DTSTART;VALUE=DATE:${day}`, `DTEND;VALUE=DATE:${next}`,
+    `UID:${uid}@docveta`, `DTSTAMP:${stamp}`, `DTSTART;VALUE=DATE:${day}`, `DTEND;VALUE=DATE:${next}`,
     `SUMMARY:${esc(o.title)}`,
     ...(o.description ? [`DESCRIPTION:${esc(o.description)}`] : []),
     ...(o.url ? [`URL:${o.url}`] : []),

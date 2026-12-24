@@ -417,6 +417,9 @@ type UpdateInput struct {
 	// own space gets the tag (created if missing) or loses the same-named one.
 	AddTagNames    []string `json:"add_tag_names"`
 	RemoveTagNames []string `json:"remove_tag_names"`
+	// The sender and type by name, for the same reason; null or "" clears them.
+	CorrespondentName opt.Field[string] `json:"correspondent_name"`
+	DocumentTypeName  opt.Field[string] `json:"document_type_name"`
 	// CustomFields sets custom field values by field id; null clears one.
 	CustomFields     map[string]json.RawMessage `json:"custom_fields"`
 	Language         opt.Field[string]          `json:"language"`
@@ -531,6 +534,12 @@ func (s *Service) updateTx(ctx context.Context, tx pgx.Tx, p *auth.Principal, id
 		changes["asn"] = in.ASN.Ptr()
 	}
 
+	if err := refByName(ctx, tx, taxonomy.Correspondents, targetSpace, in.CorrespondentName, &in.CorrespondentID); err != nil {
+		return err
+	}
+	if err := refByName(ctx, tx, taxonomy.DocumentTypes, targetSpace, in.DocumentTypeName, &in.DocumentTypeID); err != nil {
+		return err
+	}
 	// Correspondent / type: when moving spaces, map existing values by name.
 	corr := in.CorrespondentID
 	typ := in.DocumentTypeID
@@ -712,6 +721,25 @@ func (s *Service) updateTx(ctx context.Context, tx pgx.Tx, p *auth.Principal, id
 	if p.Kind != auth.KindSystem { // changes made by workflows and other automation never trigger workflows
 		return s.enqueueWorkflows(ctx, tx, targetSpace, id, "updated")
 	}
+	return nil
+}
+
+// refByName turns a sender or type given by name into the id of the one with that name in the
+// space (created if missing). An empty name clears the field; a name that isn't set leaves id alone.
+func refByName(ctx context.Context, tx pgx.Tx, k taxonomy.Kind, space uuid.UUID, name opt.Field[string], id *opt.Field[uuid.UUID]) error {
+	if !name.Set {
+		return nil
+	}
+	n := truncate(strings.TrimSpace(name.Value), 100)
+	if name.Null || n == "" {
+		*id = opt.Field[uuid.UUID]{Set: true, Null: true}
+		return nil
+	}
+	ref, err := taxonomy.EnsureByName(ctx, tx, k, space, n)
+	if err != nil {
+		return err
+	}
+	*id = opt.Of(ref)
 	return nil
 }
 

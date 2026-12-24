@@ -8,7 +8,7 @@ import { useShallow } from "zustand/react/shallow";
 import { api, errorMessage } from "@/lib/api";
 import { useAIEnabled, useDocument } from "@/lib/queries";
 import type { Citation, Conversation } from "@/lib/types";
-import { cn, spaceLabel, usePageTitle } from "@/lib/utils";
+import { cn, copyText, spaceLabel, usePageTitle } from "@/lib/utils";
 import { ask, claim, currentSession, forget, maxQuestion, newChat, openConversation, regenerate, setDocScope, stop, useChat, type Turn } from "@/stores/chat";
 import { useCurrentUser } from "@/components/app-shell";
 import { Markdown } from "@/components/markdown";
@@ -226,7 +226,7 @@ export function AskPage() {
   const docTitle = scopeDoc.data?.title ?? (scopeDoc.isError ? "a document you can't open" : "this document");
 
   return (
-    <div className="flex h-[calc(100dvh-3.5rem-5rem)] lg:h-[calc(100dvh-3.5rem)]">
+    <div className="flex h-full">
       <aside className="hidden w-72 shrink-0 flex-col border-r border-border bg-sidebar/50 md:flex">
         <div className="p-3 pb-2">
           <Button className="w-full" onClick={() => startNew()}>
@@ -515,13 +515,9 @@ const TurnView = React.memo(function TurnView({ turn, isLast, busy }: { turn: Tu
   const [copied, setCopied] = React.useState(false);
   const [allSources, setAllSources] = React.useState(false);
   const copy = async (text: string) => {
-    try {
-      await navigator.clipboard.writeText(text);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1500);
-    } catch {
-      toast.error("Couldn't copy");
-    }
+    if (!(await copyText(text))) return void toast.error("Couldn't copy");
+    setCopied(true);
+    setTimeout(() => setCopied(false), 1500);
   };
   if (turn.role === "user")
     return (

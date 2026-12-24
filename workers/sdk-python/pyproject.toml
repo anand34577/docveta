@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "docveta-worker"
-version = "0.18.1"
+version = "0.19.0"
 description = "SDK for Docveta processing workers (OCR engines). Implements the Docveta worker protocol v1."
 readme = "README.md"
 requires-python = ">=3.10"
@@ -13,7 +13,7 @@ dependencies = [
   "requests>=2.31",
   "pillow>=10.0",
   "pypdfium2>=4.25",
-  "pypdf>=4.0",
+  "pypdf>=5.0",
   "reportlab>=4.0",
 ]
 

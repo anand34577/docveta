@@ -173,6 +173,7 @@ export function FilterBar({ query, onChange, total, totalCapped, found, hideSpac
             <option value="-date">Document date (newest)</option>
             <option value="date">Document date (oldest)</option>
             <option value="title">Title A–Z</option>
+            <option value="-title">Title Z–A</option>
             <option value="-updated">Recently changed</option>
             {fields.filter((f) => ["integer", "decimal", "monetary", "date", "text", "select"].includes(f.data_type)).map((f) => (
               <React.Fragment key={f.id}>
@@ -195,6 +196,7 @@ const tips: [string, string][] = [
   ["added:7d", "added in the last 7 days (also 4w, 6m, 1y)"],
   ["is:inbox", "not reviewed yet"],
   ["untagged", "without any tag"],
+  ["asn:128", "with this archive number"],
   ['"due date"', "these exact words together"],
   ["-draft", "without this word (also -tag:old)"],
 ];
@@ -293,7 +295,7 @@ function SpaceFilter({ value, onChange }: { value?: string; onChange: (id?: stri
   );
 }
 
-function FilterButton({ label, count, hideCount, open, onOpenChange, children }: { label: string; count: number; hideCount?: boolean; open?: boolean; onOpenChange?: (o: boolean) => void; children: React.ReactNode }) {
+function FilterButton({ label, hint, count, hideCount, open, onOpenChange, children }: { label: string; /** What the label is one of ("From"). */ hint?: string; count: number; hideCount?: boolean; open?: boolean; onOpenChange?: (o: boolean) => void; children: React.ReactNode }) {
   return (
     <Popover open={open} onOpenChange={onOpenChange}>
       <PopoverTrigger asChild>
@@ -303,7 +305,8 @@ function FilterButton({ label, count, hideCount, open, onOpenChange, children }:
             count ? "border-accent/40 bg-accent-soft text-accent-soft-fg" : "border-border bg-surface text-muted hover:text-fg",
           )}
         >
-          {label}
+          {hint && <span className="opacity-75">{hint}:</span>}
+          <span className="max-w-40 truncate">{label}</span>
           {count > 0 && !hideCount && <span className="rounded-full bg-accent px-1.5 text-[11px] font-semibold text-accent-fg">{count}</span>}
           <ChevronDown className="size-3.5" />
         </button>
@@ -336,10 +339,14 @@ function TaxonomyFilter({ kind, label, spaceId, facets, onOpen, value, onChange 
       (names.get(i.name.toLowerCase()) ?? 0) > 1 ? spaceLabel(me.spaces.find((s) => s.id === i.space_id)) : "";
     return { shown: matching.slice(0, MENU_LIMIT), more: Math.max(0, matching.length - MENU_LIMIT), spaceOf };
   }, [items, q, pinned, me.spaces]);
+  // One choice shows its name ("HDFC Bank"); more show how many.
+  const only = value.length === 1 ? items.find((i) => i.id === value[0]) : undefined;
   return (
     <FilterButton
-      label={label}
+      label={only?.name ?? label}
+      hint={only && label}
       count={value.length}
+      hideCount={!!only}
       onOpenChange={(o) => {
         if (!o) return;
         setPinned(value);

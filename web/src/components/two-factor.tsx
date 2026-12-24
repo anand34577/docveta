@@ -4,6 +4,7 @@ import { Copy, ShieldCheck } from "lucide-react";
 import { toast } from "sonner";
 import { api, ApiError, errorMessage } from "@/lib/api";
 import { SettingsCard } from "@/components/settings-layout";
+import { copyText } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Field, Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/misc";
@@ -102,7 +103,7 @@ function Setup({ onClose, onDone }: { onClose: () => void; onDone: (codes: strin
                 Can't scan? Enter this key:
                 <div className="mt-1 flex items-center justify-center gap-1.5">
                   <code className="select-all break-all font-mono text-[13px] text-fg">{info.secret}</code>
-                  <button type="button" aria-label="Copy key" className="rounded p-1 hover:bg-surface-2" onClick={() => void navigator.clipboard.writeText(info.secret)}>
+                  <button type="button" aria-label="Copy key" className="rounded p-1 hover:bg-surface-2" onClick={() => void copyText(info.secret).then((ok) => ok && toast.success("Copied"))}>
                     <Copy className="size-3.5" />
                   </button>
                 </div>
@@ -137,7 +138,7 @@ export function Codes({ codes, onClose }: { codes: string[]; onClose: () => void
           ))}
         </div>
         <div className="mt-3 flex gap-2">
-          <Button size="sm" onClick={() => void navigator.clipboard.writeText(text).then(() => toast.success("Copied"))}>
+          <Button size="sm" onClick={() => void copyText(text).then((ok) => (ok ? toast.success("Copied") : toast.error("Couldn't copy. Use Download instead.")))}>
             <Copy /> Copy
           </Button>
           <Button size="sm" asChild>

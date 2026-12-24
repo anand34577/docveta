@@ -1,7 +1,7 @@
 import * as React from "react";
 import { Link } from "@tanstack/react-router";
 import { AlertCircle, CheckCircle2, ChevronDown, Copy, FileUp, RotateCw, X } from "lucide-react";
-import { shouldAsk, useUploads } from "@/stores/uploads";
+import { activeUploads, shouldAsk, useUploads } from "@/stores/uploads";
 import { cn, formatBytes, spaceDot, spaceLabel } from "@/lib/utils";
 import { Dialog, DialogContent, DialogFooter } from "./ui/overlay";
 import { Checkbox } from "./ui/misc";
@@ -62,12 +62,23 @@ export function UploadChooser() {
 
 /** Floating panel showing upload progress; collapses when everything is done. */
 export function UploadTray() {
-  const { items, retry, remove, clearFinished } = useUploads();
+  const { items, retry, retryAll, remove, removeAll, cancelAll, clearFinished } = useUploads();
   const [collapsed, setCollapsed] = React.useState(false);
+  const active = activeUploads(items);
+  // Closing the tab would lose files that haven't arrived yet: the browser asks first.
+  const busy = active > 0;
+  React.useEffect(() => {
+    if (!busy) return;
+    // Asked at that moment: signing out cancels the uploads and leaves right away.
+    const ask = (e: BeforeUnloadEvent) => activeUploads(useUploads.getState().items) > 0 && e.preventDefault();
+    window.addEventListener("beforeunload", ask);
+    return () => window.removeEventListener("beforeunload", ask);
+  }, [busy]);
   if (items.length === 0) return null;
-  const active = items.filter((i) => i.status === "queued" || i.status === "uploading").length;
-  const problems = items.filter((i) => i.status === "error" || i.status === "duplicate").length;
-  const title = active > 0 ? `Uploading ${active} file${active > 1 ? "s" : ""}…` : problems > 0 ? `${problems} need attention` : "Uploads complete";
+  const failed = items.filter((i) => i.status === "error").length;
+  const duplicates = items.filter((i) => i.status === "duplicate").length;
+  const problems = failed + duplicates;
+  const title = busy ? `Uploading ${active} file${active > 1 ? "s" : ""}…` : problems > 0 ? `${problems} need${problems === 1 ? "s" : ""} attention` : "Uploads complete";
 
   return (
     <div className="fixed bottom-20 right-3 z-40 w-[calc(100vw-1.5rem)] max-w-sm overflow-hidden rounded-xl border border-border bg-surface shadow-lg animate-pop lg:bottom-4 lg:right-4">
@@ -77,12 +88,34 @@ export function UploadTray() {
         <button onClick={() => setCollapsed(!collapsed)} className="rounded p-1 text-muted hover:bg-surface-2" aria-label={collapsed ? "Expand" : "Collapse"}>
           <ChevronDown className={cn("size-4 transition-transform", collapsed && "rotate-180")} />
         </button>
+        {active > 1 && (
+          <Button size="sm" variant="ghost" onClick={cancelAll}>
+            Cancel all
+          </Button>
+        )}
         {active === 0 && (
           <button onClick={clearFinished} className="rounded p-1 text-muted hover:bg-surface-2" aria-label="Close">
             <X className="size-4" />
           </button>
         )}
       </div>
+      {!collapsed && failed > 1 && (
+        <TrayAction label={`${failed} files couldn't be uploaded`}>
+          <Button size="sm" onClick={() => retryAll("error")}>
+            <RotateCw /> Retry all
+          </Button>
+        </TrayAction>
+      )}
+      {!collapsed && duplicates > 1 && (
+        <TrayAction label={`${duplicates} are already in Docveta`}>
+          <Button size="sm" variant="ghost" onClick={() => retryAll("duplicate")}>
+            Upload anyway
+          </Button>
+          <Button size="sm" onClick={() => removeAll("duplicate")}>
+            Skip all
+          </Button>
+        </TrayAction>
+      )}
       {!collapsed && (
         <ul className="max-h-72 overflow-y-auto scrollbar-thin" aria-live="polite">
           {items.map((it) => (
@@ -114,7 +147,7 @@ export function UploadTray() {
                   <div className="truncate text-sm">{it.file.name}</div>
                 )}
                 <div className="text-xs text-subtle">
-                  {it.status === "done" ? "Uploaded · reading text…" : it.status === "queued" ? "Waiting…" : formatBytes(it.file.size)}
+                  {it.status === "done" ? "Uploaded" : it.status === "queued" ? "Waiting…" : formatBytes(it.file.size)}
                 </div>
                 {it.error && <div className="mt-1 text-xs text-danger">{it.error}</div>}
                 {it.status === "duplicate" && it.duplicateOf && (
@@ -144,6 +177,16 @@ export function UploadTray() {
           ))}
         </ul>
       )}
+    </div>
+  );
+}
+
+/** One action for all the files with the same problem. */
+function TrayAction({ label, children }: { label: string; children: React.ReactNode }) {
+  return (
+    <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5 border-b border-border bg-surface-2 px-3 py-2">
+      <span className="min-w-32 flex-1 text-[13px]">{label}</span>
+      {children}
     </div>
   );
 }

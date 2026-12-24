@@ -2,9 +2,9 @@ import * as React from "react";
 import { createRootRoute, createRoute, createRouter, lazyRouteComponent, Outlet } from "@tanstack/react-router";
 import { AppLayout } from "@/components/app-shell";
 import { NotFound } from "@/pages/not-found";
+import { ErrorPage } from "@/pages/error";
 import type { DocQuery } from "@/lib/types";
 
-// Rarely used, heavier pages load on demand.
 // Every page loads on demand, so the first screen only downloads the shell and what it shows.
 const LoginPage = lazyRouteComponent(() => import("@/pages/login"), "LoginPage");
 const SetupPage = lazyRouteComponent(() => import("@/pages/setup"), "SetupPage");
@@ -153,7 +153,7 @@ const routeTree = rootRoute.addChildren([
   ]),
 ]);
 
-export const router = createRouter({ routeTree, defaultPreload: "intent", scrollRestoration: true });
+export const router = createRouter({ routeTree, defaultPreload: "intent", scrollRestoration: true, defaultErrorComponent: ErrorPage });
 
 declare module "@tanstack/react-router" {
   interface Register {

@@ -8,8 +8,8 @@ import { toast } from "sonner";
 import { api, errorMessage } from "@/lib/api";
 import { keys } from "@/lib/queries";
 import type { Collection, DocQuery, Document, Facets, SavedView } from "@/lib/types";
-import { useUI } from "@/stores/ui";
-import { spaceLabel } from "@/lib/utils";
+import { useSelection, useUI } from "@/stores/ui";
+import { formatCount, spaceLabel } from "@/lib/utils";
 import { PageHeader, useCurrentUser, useFilePicker } from "@/components/app-shell";
 import { FilterBar } from "@/components/documents/filters";
 import { DocumentResults } from "@/components/documents/doc-results";
@@ -59,12 +59,18 @@ export function DocumentBrowser({ query, onChange, trash, title, eyebrow, descri
   const spaceName = query.space_id?.length === 1 ? me.spaces.find((s) => s.id === query.space_id![0]) : undefined;
   const filtered = !!(query.q || query.tag_id || query.correspondent_id || query.document_type_id || query.date_from || query.date_to || query.untagged || query.status);
 
+  // What is selected must be what is on screen: another space, search or filter starts afresh, so
+  // a bulk action never reaches documents that are no longer shown. Sorting keeps the selection.
+  const clearSelection = useSelection((s) => s.clear);
+  const shownSet = JSON.stringify({ ...query, sort: undefined });
+  React.useEffect(() => clearSelection(), [shownSet, clearSelection]);
+
   const heading = title ?? (trash ? "Trash" : spaceName ? spaceLabel(spaceName) : "All documents");
   const stats = useStats();
   const qc = useQueryClient();
   const days = stats.data?.trash_retention_days;
   const [retrying, setRetrying] = React.useState(false);
-  // Every failed document, not just the ones loaded on screen: the server picks them, 5000 a call.
+  // Every failed document, not just the ones loaded on screen: the server picks them, a batch per call.
   const processFailedAgain = async () => {
     if (!(await confirm({ title: "Process all failed documents again?", body: "Each one is read again from its original file. This can take a while for many documents.", confirmLabel: "Process again" }))) return;
     setRetrying(true);
@@ -75,7 +81,7 @@ export function DocumentBrowser({ query, onChange, trash, title, eyebrow, descri
         done += r.succeeded;
         if (!r.remaining || !r.succeeded) break;
       }
-      toast.success(done ? `Processing ${done} document${done === 1 ? "" : "s"} again` : "Nothing to process again");
+      toast.success(done ? `Processing ${formatCount(done)} document${done === 1 ? "" : "s"} again` : "Nothing to process again");
     } catch (e) {
       toast.error(errorMessage(e), { description: done ? `${done} were queued before this.` : undefined });
     } finally {
@@ -84,7 +90,7 @@ export function DocumentBrowser({ query, onChange, trash, title, eyebrow, descri
     }
   };
   const emptyTrash = async () => {
-    if (!(await confirm({ title: "Empty the Trash?", body: `${info.total ?? "These"} document${info.total === 1 ? "" : "s"} will be deleted forever. This can't be undone.`, confirmLabel: "Delete forever", destructive: true }))) return;
+    if (!(await confirm({ title: "Empty the Trash?", body: `${info.total === undefined ? "These" : formatCount(info.total)} document${info.total === 1 ? "" : "s"} will be deleted forever. This can't be undone.`, confirmLabel: "Delete forever", destructive: true }))) return;
     try {
       const r = await api.del<{ purged: number; skipped: number }>("/trash");
       invalidateDocuments(qc);
@@ -136,6 +142,7 @@ export function DocumentBrowser({ query, onChange, trash, title, eyebrow, descri
         query={query}
         layout={layout}
         onLoaded={onLoaded}
+        onSort={(sort) => onChange({ ...query, sort })}
         empty={
           trash ? (
             <EmptyState icon={<Trash2 />} title="Trash is empty" />
@@ -160,7 +167,7 @@ export function DocumentBrowser({ query, onChange, trash, title, eyebrow, descri
           )
         }
       />
-      <BulkBar items={info.items} trash={trash} collection={collection} />
+      <BulkBar items={info.items} total={info.total} query={query} trash={trash} collection={collection} />
       {saveOpen && <SaveViewDialog query={query} onClose={() => setSaveOpen(false)} />}
     </div>
   );

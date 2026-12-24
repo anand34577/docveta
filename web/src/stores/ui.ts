@@ -32,6 +32,9 @@ interface UIState {
   setLayout: (l: "grid" | "list") => void;
   paletteOpen: boolean;
   setPaletteOpen: (o: boolean) => void;
+  /** The keyboard shortcuts list. */
+  helpOpen: boolean;
+  setHelpOpen: (o: boolean) => void;
   uploadSpaceId?: string;
   setUploadSpaceId: (id?: string) => void;
 }
@@ -50,6 +53,8 @@ export const useUI = create<UIState>((set) => ({
   },
   paletteOpen: false,
   setPaletteOpen: (paletteOpen) => set({ paletteOpen }),
+  helpOpen: false,
+  setHelpOpen: (helpOpen) => set({ helpOpen }),
   uploadSpaceId: readLocal<string>("docveta.uploadSpace", "") || undefined,
   setUploadSpaceId: (id) => {
     writeLocal("docveta.uploadSpace", id ?? "");
