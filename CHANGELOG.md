@@ -10,6 +10,8 @@ All notable changes to Docveta. The format follows
 ### Security
 - Built with Go 1.26.12 and golang.org/x/net 0.64.0, which fix six vulnerabilities in Go's web and
   upload handling (GO-2026-6859, 7037, 7039, 7049, 7051 and 7052). Updating is recommended.
+- Built with klauspost/compress 1.20.2 (CVE-2026-116591). Docveta doesn't use the affected zstd code,
+  but image scanners report the older version.
 
 ### Added
 - **Details** for a selection of documents (web and Android): set or clear the sender, type, date and
