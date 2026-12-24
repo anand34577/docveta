@@ -176,11 +176,7 @@ def _from_pdf(src: str, pages: dict[int, dict[str, Any]], out: str) -> None:
         data = _overlay(ocr_page, w_pt, h_pt)
         if data:
             overlay = PdfReader(io.BytesIO(data)).pages[0]
-            if float(box.left) or float(box.bottom):
-                from pypdf import Transformation
-
-                overlay.add_transformation(Transformation().translate(float(box.left), float(box.bottom)))
-            page.merge_page(overlay)
+            page.merge_translated_page(overlay, float(box.left), float(box.bottom))
     writer.compress_identical_objects()
     with open(out, "wb") as f:
         writer.write(f)
