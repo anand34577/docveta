@@ -16,7 +16,7 @@ To restore, put the folder back while Docveta is stopped. The sections below are
 PostgreSQL server.
 
 Files are never changed after they're stored, and files Docveta no longer needs are only
-deleted a week later. So the safe order is: **database first, then files.** A backup taken
+deleted a week after the last document using them is gone. So the safe order is: **database first, then files.** A backup taken
 that way is always consistent, even while Docveta runs.
 
 ## Back up

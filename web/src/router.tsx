@@ -2,6 +2,7 @@ import * as React from "react";
 import { createRootRoute, createRoute, createRouter, lazyRouteComponent, Outlet } from "@tanstack/react-router";
 import { AppLayout } from "@/components/app-shell";
 import { NotFound } from "@/pages/not-found";
+import { isoDate } from "@/lib/dates";
 import { ErrorPage } from "@/pages/error";
 import type { DocQuery } from "@/lib/types";
 
@@ -29,9 +30,8 @@ const rootRoute = createRootRoute({ component: Outlet, notFoundComponent: NotFou
 export const loginRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/login",
-  validateSearch: (s: Record<string, unknown>): { redirect?: string; error?: string } => ({
+  validateSearch: (s: Record<string, unknown>): { redirect?: string } => ({
     redirect: typeof s.redirect === "string" ? s.redirect : undefined,
-    error: typeof s.error === "string" ? s.error : undefined,
   }),
   component: LoginPage,
 });
@@ -56,8 +56,8 @@ export function parseDocQuery(s: Record<string, unknown>): DocQuery {
     tag_id: arr(s.tag_id),
     correspondent_id: arr(s.correspondent_id),
     document_type_id: arr(s.document_type_id),
-    date_from: typeof s.date_from === "string" ? s.date_from : undefined,
-    date_to: typeof s.date_to === "string" ? s.date_to : undefined,
+    date_from: isoDate(s.date_from),
+    date_to: isoDate(s.date_to),
     inbox: s.inbox === true || s.inbox === "true" ? true : undefined,
     status: typeof s.status === "string" ? s.status : undefined,
     untagged: s.untagged === true || s.untagged === "true" ? true : undefined,

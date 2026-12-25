@@ -91,14 +91,22 @@ func (s *Staged) Commit() (key string, err error) {
 // commitFile moves a finished temporary file into the filesystem store.
 func (s *FS) commitFile(key, tmp string) error {
 	dst := s.path(key)
-	if _, err := os.Stat(dst); err == nil {
-		os.Remove(tmp) // identical content is already stored
+	// Identical content already stored: make it new again, so garbage collection doesn't take
+	// an old file that nothing pointed to until this upload.
+	now := time.Now()
+	if err := os.Chtimes(dst, now, now); err == nil {
+		os.Remove(tmp)
 		return nil
 	}
 	if err := os.MkdirAll(filepath.Dir(dst), 0o750); err != nil {
 		return err
 	}
 	if err := os.Rename(tmp, dst); err != nil {
+		// Windows refuses when the same content was stored at this very moment and is being read.
+		if _, serr := os.Stat(dst); serr == nil {
+			os.Remove(tmp)
+			return nil
+		}
 		return err
 	}
 	syncDir(filepath.Dir(dst))

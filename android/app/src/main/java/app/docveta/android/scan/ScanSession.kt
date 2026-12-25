@@ -1,5 +1,9 @@
 package app.docveta.android.scan
 
+import kotlinx.serialization.Serializable
+import kotlinx.coroutines.flow.drop
+import app.docveta.android.data.writeSafely
+import androidx.compose.runtime.snapshotFlow
 import android.graphics.Bitmap
 import android.net.Uri
 import androidx.compose.runtime.getValue
@@ -31,6 +35,12 @@ data class ScanPage(
     val turns: Int = 0,
     val doc: Int = 0, // which document of the scan it belongs to
 )
+
+@Serializable
+private data class SavedPage(val id: String, val file: String, val width: Int, val height: Int, val quad: List<Float>, val detected: Boolean, val filter: String, val turns: Int, val doc: Int)
+
+@Serializable
+private data class Draft(val pages: List<SavedPage>, val title: String, val spaceId: String? = null, val doc: Int = 0)
 
 /**
  * A scan in progress: pages from the camera or gallery, each with its own crop, filter and
@@ -71,7 +81,35 @@ class ScanSession(private val c: AppContainer) : ViewModel() {
         if (pagesInDoc > 0) doc++
     }
 
-    private val dir = File(cacheDirOf(c), "scans").apply { mkdirs() }
+    // Not in the cache: Android may empty that, and a scan in progress is the only copy of its pages.
+    private val dir = File(c.context.filesDir, "scan").apply { mkdirs() }
+    private val draft = File(dir, "draft.json")
+
+    init {
+        restore()
+        viewModelScope.launch { snapshotFlow { Draft(pages.map(::saved), title, spaceId, doc) }.drop(1).collect { d -> withContext(Dispatchers.IO) { keep(d) } } }
+    }
+
+    private fun keep(d: Draft) {
+        if (d.pages.isEmpty()) draft.delete() else runCatching { writeSafely(draft, AppJson.encodeToString(Draft.serializer(), d)) }
+    }
+
+    /** The app was stopped in the middle of a scan: its pages are still here. */
+    private fun restore() {
+        val d = runCatching { AppJson.decodeFromString(Draft.serializer(), draft.readText()) }.getOrNull()
+        pages = d?.pages.orEmpty().mapNotNull { p ->
+            val f = File(dir, p.file)
+            if (!f.isFile || p.quad.size != 8) return@mapNotNull null
+            val q = p.quad
+            ScanPage(p.id, f, p.width, p.height, Quad(Pt(q[0], q[1]), Pt(q[2], q[3]), Pt(q[4], q[5]), Pt(q[6], q[7])), p.detected, runCatching { PageFilters.Kind.valueOf(p.filter) }.getOrDefault(PageFilters.Kind.ENHANCED), p.turns, p.doc)
+        }
+        if (d != null && pages.isNotEmpty()) { title = d.title; spaceId = d.spaceId; doc = d.doc }
+        // Leftovers of scans that were finished or given up.
+        val used = pages.map { it.file.name }.toSet() + draft.name
+        dir.listFiles()?.filter { it.name !in used }?.forEach { it.deleteRecursively() }
+    }
+
+    private fun saved(p: ScanPage) = SavedPage(p.id, p.file.name, p.width, p.height, p.quad.points.flatMap { listOf(it.x, it.y) }, p.detected, p.filter.name, p.turns, p.doc)
 
     private fun initialFilter() = runCatching { PageFilters.Kind.valueOf(c.session.scanFilter ?: "ENHANCED") }.getOrDefault(PageFilters.Kind.ENHANCED)
 
@@ -192,7 +230,7 @@ class ScanSession(private val c: AppContainer) : ViewModel() {
         val out = ArrayList<Rendered>()
         val images = ArrayList<PdfPageImage>()
         val pdf = asPdf || pages.size == 1
-        val ocrPages = if (pdf && PhoneOcr.wanted(c.session.phoneOcr, c.session.serverReadsText)) File(dir, "ocr-${UUID.randomUUID()}").apply { mkdirs() } else null
+        val ocrPages = if (pdf && PhoneOcr.wanted(c.session.phoneOcr, c.session.serverReadsText && !c.session.localOnly)) File(dir, "ocr-${UUID.randomUUID()}").apply { mkdirs() } else null
         val ocrList = ArrayList<OcrPageFile>()
         pages.forEachIndexed { i, p ->
             onProgress(i, pages.size)
@@ -262,15 +300,9 @@ class ScanSession(private val c: AppContainer) : ViewModel() {
         doc = 0
     }
 
-    override fun onCleared() {
-        // Leftovers of an abandoned scan are only cache; the system clears them, but don't wait.
-        pages.forEach { it.file.delete() }
-    }
-
     companion object {
         const val MAX_SOURCE = 3200
         private const val FIND_SIDE = 1280
         fun defaultTitle(): String = "Scan " + SimpleDateFormat("yyyy-MM-dd HH.mm", Locale.US).format(Date())
-        private fun cacheDirOf(c: AppContainer): File = c.cacheDir
     }
 }

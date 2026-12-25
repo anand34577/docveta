@@ -1,5 +1,12 @@
 package app.docveta.android.ui
 
+import app.docveta.android.data.ApiException
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.Dispatchers
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.compose.material.icons.outlined.Save
+import androidx.compose.material.icons.outlined.Cloud
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.graphics.BitmapFactory
@@ -108,11 +115,25 @@ import kotlinx.serialization.json.put
 /* ------------------------------------------------------------------ index */
 
 @Composable
-fun SettingsScreen(onBack: () -> Unit, onNavigate: (String) -> Unit, onSignedOut: () -> Unit) {
+fun SettingsScreen(onBack: () -> Unit, onNavigate: (String) -> Unit, onSignedOut: () -> Unit, onConnect: () -> Unit) {
     val c = LocalContainer.current
     val me = LocalMe.current
     val scope = rememberCoroutineScope()
     var confirmOut by remember { mutableStateOf(false) }
+    if (c.session.localOnly) {
+        Page("Settings", onBack) {
+            NavRow("Connect to a server", "To reach your documents from everywhere, and share them", Icons.Outlined.Cloud) { onConnect() }
+            SectionDivider()
+            NavRow("Save a copy", "Everything is only on this phone. Keep a copy somewhere else.", Icons.Outlined.Save) { onNavigate("settings/copy") }
+            NavRow("Profile", "Name, date format, appearance", Icons.Outlined.Person) { onNavigate("settings/profile") }
+            NavRow("This phone", "Scanner, reading text, app lock", Icons.Outlined.PhoneAndroid) { onNavigate("settings/phone") }
+            SectionDivider()
+            Text("Docveta for Android ${BuildConfig.VERSION_NAME}", Modifier.padding(horizontal = 16.dp, vertical = 6.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        return
+    }
+    val rev by c.library.changes.collectAsState()
+    val here = remember(rev) { c.library.all().size }
     Page("Settings", onBack) {
         Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
             Initials(me.displayName, 48.dp)
@@ -130,6 +151,7 @@ fun SettingsScreen(onBack: () -> Unit, onNavigate: (String) -> Unit, onSignedOut
         NavRow("Saved views", "Rename, pin, reorder", Icons.Outlined.Bookmark) { onNavigate("settings/views") }
         NavRow("API tokens", "For scripts, scanners and other apps", Icons.Outlined.Key) { onNavigate("settings/tokens") }
         NavRow("This phone", "Scanner, uploads, app lock", Icons.Outlined.PhoneAndroid) { onNavigate("settings/phone") }
+        if (here > 0) NavRow("Save a copy", "Of the ${plural(here, "document")} that ${if (here == 1) "is" else "are"} only on this phone", Icons.Outlined.Save) { onNavigate("settings/copy") }
         SectionDivider()
         Text("Docveta for Android ${BuildConfig.VERSION_NAME}", Modifier.padding(horizontal = 16.dp, vertical = 6.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         OutlinedButton({ confirmOut = true }, Modifier.padding(16.dp).fillMaxWidth()) {
@@ -138,7 +160,14 @@ fun SettingsScreen(onBack: () -> Unit, onNavigate: (String) -> Unit, onSignedOut
             Text("Sign out")
         }
     }
-    if (confirmOut) ConfirmDialog("Sign out?", "This phone forgets its access to Docveta. Scans still waiting to upload are kept.", "Sign out", onDismiss = { confirmOut = false }) {
+    val unsent = if (confirmOut) c.phone.mirror?.changes?.value?.size ?: 0 else 0
+    if (confirmOut) ConfirmDialog(
+        "Sign out?",
+        "This phone forgets its access to Docveta." +
+            (if (here > 0) " ${plural(here, "document")} the server doesn't have yet ${if (here == 1) "stays" else "stay"} on this phone." else "") +
+            (if (unsent > 0) "\n\n${plural(unsent, "change")} made offline ${if (unsent == 1) "hasn't" else "haven't"} been sent and would be lost. To keep ${if (unsent == 1) "it" else "them"}, go online first and wait until everything is sent." else ""),
+        if (unsent > 0) "Sign out and lose ${if (unsent == 1) "it" else "them"}" else "Sign out", destructive = unsent > 0, onDismiss = { confirmOut = false },
+    ) {
         scope.launch { runCatching { c.repo.signOut() }; onSignedOut() }
     }
 }
@@ -156,7 +185,7 @@ fun ProfileScreen(onBack: () -> Unit) {
     var name by remember(me.displayName) { mutableStateOf(me.displayName) }
     var zonePicker by remember { mutableStateOf(false) }
     fun save(key: String, value: String, msg: String = "Saved") = run.run(msg) { c.repo.updateProfile(buildJsonObject { put(key, value) }); reloadMe() }
-    Page("Profile", onBack, subtitle = me.email) {
+    Page("Profile", onBack, subtitle = me.email.ifBlank { null }) {
         SectionLabel("Name")
         Row(FieldPad, verticalAlignment = Alignment.CenterVertically) {
             OutlinedTextField(name, { name = it }, Modifier.weight(1f), singleLine = true, label = { Text("Name") })
@@ -164,8 +193,8 @@ fun ProfileScreen(onBack: () -> Unit) {
             Button({ save("display_name", name.trim()) }, enabled = !run.busy && name.isNotBlank() && name.trim() != me.displayName) { Text("Save") }
         }
         SectionLabel("Dates and time")
-        SelectField("Date format", dateFormats, me.dateFormat, supporting = "Also decides how dates like 03/04 are read from documents.") { save("date_format", it) }
-        NavRow("Time zone", me.timezone.replace('_', ' ')) { zonePicker = true }
+        SelectField("Date format", dateFormats, me.dateFormat, supporting = if (c.session.localOnly) null else "Also decides how dates like 03/04 are read from documents.") { save("date_format", it) }
+        if (!c.session.localOnly) NavRow("Time zone", me.timezone.replace('_', ' ')) { zonePicker = true }
         SectionLabel("Appearance")
         SelectField("Theme", listOf("system" to "Auto (follow the phone)", "light" to "Light", "dark" to "Dark"), c.theme.value) {
             c.setTheme(it)
@@ -415,7 +444,7 @@ fun browserName(ua: String): String {
 
 /* ------------------------------------------------------------------ API tokens */
 
-private val scopeLabels = listOf("documents:read" to "Read documents", "documents:write" to "Edit documents", "upload" to "Upload documents", "admin" to "Administration")
+private val scopeLabels = listOf("documents:read" to "Read documents", "documents:write" to "Edit documents", "upload" to "Upload documents", "account" to "Change your account", "admin" to "Administration")
 
 @Composable
 fun TokensScreen(onBack: () -> Unit, onSignedOut: () -> Unit) {
@@ -684,8 +713,8 @@ fun PhoneSettingsScreen(onBack: () -> Unit) {
         ToggleRow("Take the picture by itself", "When the page is found and held still.", auto) { auto = it; s.autoCapture = it }
         if (!PhoneOcr.supported(c.context)) Hint("This phone can't read scans' text itself (it needs a 64-bit phone); the server reads them.")
         else PhoneOcrSettings(ocr) { ocr = it; s.phoneOcr = it }
-        SectionLabel("Uploads")
-        ToggleRow("Wi-Fi only", "Wait for Wi-Fi before sending, to save mobile data.", wifi) { wifi = it; s.wifiOnlyUploads = it; c.uploads.schedule() }
+        if (!s.localOnly) SectionLabel("Uploads")
+        if (!s.localOnly) ToggleRow("Wi-Fi only", "Wait for Wi-Fi before sending, to save mobile data.", wifi) { wifi = it; s.wifiOnlyUploads = it; c.uploads.schedule() }
         SectionLabel("Security")
         ToggleRow("Lock the app", "Ask for your fingerprint, face or screen lock when opening Docveta.", lock) { lock = it; s.appLock = it }
     }
@@ -697,8 +726,11 @@ private fun PhoneOcrSettings(ocr: String, onChange: (String) -> Unit) {
     val c = LocalContainer.current
     val s = c.session
     val ctx = c.context
-    SelectField("Read the text on this phone", listOf("auto" to "Automatic", "on" to "Always", "off" to "Never"), ocr) { onChange(it) }
-    Hint(
+    SelectField("Read the text on this phone", if (s.localOnly) listOf("auto" to "Yes", "off" to "No") else listOf("auto" to "Automatic", "on" to "Always", "off" to "Never"), if (s.localOnly && ocr == "on") "auto" else ocr) { onChange(it) }
+    if (s.localOnly) Hint(
+        if (ocr == "off") "Search only looks at titles, tags, notes and other details."
+        else "So search finds the words inside scans, photos and PDFs. It happens on this phone, in the background, and waits for a while in battery saver and on low battery.",
+    ) else Hint(
         when (ocr) {
             "on" -> "Scans are read here before they're sent, so the server doesn't have to. It works offline and in the background, and is skipped in battery saver, on low battery and on phones with little memory."
             "off" -> "The server reads every scan."
@@ -733,4 +765,39 @@ private fun PhoneOcrSettings(ocr: String, onChange: (String) -> Unit) {
         }
     }
     Hint("Each page's language is recognised from its text. Text in a language that isn't here yet isn't read on the phone; that language is downloaded on Wi-Fi for the next scans.")
+}
+
+/** The documents on this phone as one ZIP, to keep somewhere else, and back again. */
+@Composable
+fun PhoneCopyScreen(onBack: () -> Unit) {
+    val c = LocalContainer.current
+    val ctx = LocalContext.current
+    val run = rememberRunner()
+    val rev by c.library.changes.collectAsState()
+    val here = remember(rev) { c.library.all() }
+    val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
+        if (uri != null) run.run {
+            val n = withContext(Dispatchers.IO) { (ctx.contentResolver.openOutputStream(uri, "wt") ?: throw ApiException(0, "storage", "Couldn't write there")).use { c.library.export(it) } }
+            toast(ctx, "Copy saved: ${plural(n, "document")}")
+        }
+    }
+    val load = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) run.run {
+            val (added, skipped) = withContext(Dispatchers.IO) { (ctx.contentResolver.openInputStream(uri) ?: throw ApiException(0, "read", "Couldn't read that file")).use { c.library.import(it) } }
+            c.uploads.schedule()
+            toast(ctx, "Brought back ${plural(added, "document")}" + if (skipped > 0) ", $skipped were here already" else "")
+        }
+    }
+    Page("Save a copy", onBack) {
+        Hint("Documents that are only on this phone are lost if the phone is lost or the app is removed. Save a copy to a memory stick, a computer or a cloud folder now and then, or connect a server.")
+        Hint("The copy is a ZIP with a folder for each document: the file itself, its details and its text. It isn't encrypted, so keep it somewhere safe.")
+        val bytes = here.sumOf { it.doc.sizeBytes }
+        Button({ save.launch("docveta-phone-${java.time.LocalDate.now()}.zip") }, Modifier.padding(horizontal = 16.dp, vertical = 8.dp).fillMaxWidth(), enabled = here.isNotEmpty() && !run.busy) {
+            Text(when { run.busy -> "Working…"; here.isEmpty() -> "Nothing to save yet"; else -> "Save ${plural(here.size, "document")} · ${formatBytes(bytes)}" })
+        }
+        SectionDivider()
+        SectionLabel("Bring a copy back")
+        Hint("Adds the documents of a saved copy. Those that are here already are left as they are.")
+        OutlinedButton({ load.launch(arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream")) }, Modifier.padding(horizontal = 16.dp, vertical = 8.dp), enabled = !run.busy) { Text("Choose a copy") }
+    }
 }

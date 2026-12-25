@@ -6,7 +6,14 @@ import { useCurrentUser } from "@/components/app-shell";
 import type { Document, Segment } from "@/lib/types";
 import { Checkbox, TagChip } from "@/components/ui/misc";
 
-export function Thumbnail({ doc, className }: { doc: Document; className?: string }) {
+/** "CSV", "TXT", "DOCX"…: what a file without a picture is. */
+function fileTypeName(doc: Document): string {
+  const ext = /\.([a-z0-9]{2,5})$/i.exec(doc.original_filename)?.[1];
+  return ext ? ext.toUpperCase() : "File";
+}
+
+/** With `label`, a document without a picture says what kind of file it is (there must be room for it). */
+export function Thumbnail({ doc, className, label }: { doc: Document; className?: string; label?: boolean }) {
   const src = `/api/v1/documents/${doc.id}/thumbnail?v=${doc.version}`;
   const [failed, setFailed] = React.useState(""); // the address that didn't load: a new version is tried again
   const kind = fileKind(doc.mime_type);
@@ -23,32 +30,35 @@ export function Thumbnail({ doc, className }: { doc: Document; className?: strin
           className="size-full object-cover object-top"
         />
       ) : (
-        <div className="flex size-full items-center justify-center text-subtle">
+        <div className="flex size-full flex-col items-center justify-center text-subtle">
           <Icon className="size-8" strokeWidth={1.5} />
+          {label && <span className="mt-1.5 text-xs font-medium">{fileTypeName(doc)}</span>}
         </div>
       )}
     </div>
   );
 }
 
-export function StatusBadge({ doc, className }: { doc: Document; className?: string }) {
+export function StatusBadge({ doc, className, short }: { doc: Document; className?: string; short?: boolean }) {
   if (doc.status === "ready") return null;
   const map = {
-    processing: { icon: <Loader2 className="size-3 animate-spin" />, label: processingLabel(doc), cls: "bg-surface/90 text-muted" },
+    processing: { icon: <Loader2 className="size-3 animate-spin" />, label: short && doc.processing_stage === "awaiting_ocr" ? "In queue" : processingLabel(doc), cls: "bg-surface/90 text-muted" },
     failed: { icon: <AlertCircle className="size-3" />, label: "Couldn't process", cls: "bg-danger-soft text-danger" },
     needs_password: { icon: <Lock className="size-3" />, label: "Password protected", cls: "bg-warning-soft text-warning" },
   } as const;
   const m = map[doc.status];
   return (
-    <span className={cn("inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium shadow-sm backdrop-blur", m.cls, className)}>
+    <span title={doc.status === "processing" ? processingLabel(doc) : undefined} className={cn("inline-flex items-center gap-1 whitespace-nowrap rounded-full px-2 py-0.5 text-[11px] font-medium shadow-sm backdrop-blur", m.cls, className)}>
       {m.icon}
       {m.label}
     </span>
   );
 }
 
-/** Marks documents still in the Inbox (not yet reviewed). */
-export function NewBadge({ className }: { className?: string }) {
+/** Marks documents still in the Inbox, for the people who can review them. */
+export function NewBadge({ doc, className }: { doc: Document; className?: string }) {
+  const me = useCurrentUser();
+  if (!doc.inbox || doc.status !== "ready" || doc.deleted_at || me.spaces.find((s) => s.id === doc.space.id)?.role === "viewer") return null;
   return (
     <span className={cn("rounded bg-accent-soft px-1.5 text-[11px] font-medium leading-[18px] text-accent-soft-fg", className)} title="In your Inbox, not reviewed yet">
       New
@@ -68,7 +78,7 @@ export function processingLabel(doc: Document): string {
 export function stageLabel(stage: string): string {
   switch (stage) {
     case "awaiting_ocr":
-      return "Waiting to read text";
+      return "Waiting for text reading";
     case "ocr":
       return "Reading text";
     case "classifying":
@@ -163,7 +173,7 @@ export function DocumentCard({ doc, selected, selecting, onToggle, query }: Item
       )}
     >
       <Link to="/documents/$id" params={{ id: doc.id }} search={linkSearch(doc, query)} className="flex flex-1 flex-col" onClick={(e) => selectClick(e, selecting, onToggle)}>
-        <Thumbnail doc={doc} className="aspect-[4/3.6] border-b border-border" />
+        <Thumbnail doc={doc} label className="aspect-[4/3.6] border-b border-border" />
         <div className="flex flex-1 flex-col gap-1.5 p-3">
           <h3 className="line-clamp-2 break-words text-sm font-medium leading-snug" title={doc.title}>{doc.title}</h3>
           <div className="truncate text-xs text-muted">
@@ -182,9 +192,9 @@ export function DocumentCard({ doc, selected, selecting, onToggle, query }: Item
         >
           <Checkbox checked={selected} onClick={(e) => onToggle(e)} aria-label={`Select ${doc.title}`} />
         </div>
-        <StatusBadge doc={doc} />
+        <StatusBadge doc={doc} short />
       </div>
-      {doc.inbox && doc.status === "ready" && <NewBadge className="absolute right-2 top-2 shadow-sm" />}
+      <NewBadge doc={doc} className="absolute right-2 top-2 shadow-sm" />
     </div>
   );
 }
@@ -240,7 +250,7 @@ export function DocumentRow({ doc, selected, selecting, onToggle, query }: ItemP
         <div className="min-w-[14rem] flex-1">
           <div className="flex min-w-0 items-center gap-2">
             <span className="truncate text-sm font-medium" title={doc.title}>{doc.title}</span>
-            {doc.inbox && doc.status === "ready" && <NewBadge className="shrink-0" />}
+            <NewBadge doc={doc} className="shrink-0" />
             <StatusBadge doc={doc} className="shrink-0 shadow-none" />
           </div>
           {doc.snippet?.length ? (

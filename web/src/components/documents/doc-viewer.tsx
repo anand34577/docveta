@@ -4,6 +4,7 @@ import type { Document } from "@/lib/types";
 import { browserImage, fileKind } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { EmptyState, Spinner } from "@/components/ui/misc";
+import { TextViewer } from "./text-viewer";
 import { ImageViewer } from "./image-viewer";
 import { useLocate } from "./pdf-find";
 
@@ -41,7 +42,7 @@ export function DocViewer({ doc, page, highlight }: { doc: Document; page?: numb
   if (kind === "image" && browserImage(doc.mime_type)) {
     return <ImageViewer src={`/api/v1/documents/${doc.id}/file?kind=original&v=${v}`} alt={doc.title} />;
   }
-  if (kind === "text") return <TextViewer id={doc.id} version={v} />;
+  if (kind === "text") return <TextViewer url={`/api/v1/documents/${doc.id}/file?kind=original&v=${v}`} />;
   return (
     <EmptyState
       icon={<FileQuestion />}
@@ -57,25 +58,5 @@ export function DocViewer({ doc, page, highlight }: { doc: Document; page?: numb
     >
       {doc.has_archive ? "" : "This file type can't be shown in the browser."}
     </EmptyState>
-  );
-}
-
-function TextViewer({ id, version }: { id: string; version: number }) {
-  const [text, setText] = React.useState<string | null>(null);
-  React.useEffect(() => {
-    // Stepping quickly through documents (J / K) mustn't show an earlier one's text.
-    const ctl = new AbortController();
-    setText(null);
-    fetch(`/api/v1/documents/${id}/file?kind=original&v=${version}`, { credentials: "same-origin", signal: ctl.signal })
-      .then((r) => (r.ok ? r.text() : Promise.reject(new Error(String(r.status)))))
-      .then(setText)
-      .catch(() => !ctl.signal.aborted && setText("Couldn't load the file."));
-    return () => ctl.abort();
-  }, [id, version]);
-  if (text === null) return <div className="flex h-full items-center justify-center"><Spinner /></div>;
-  return (
-    <div className="h-full overflow-auto scrollbar-thin bg-surface-3 p-4">
-      <pre className="mx-auto max-w-3xl whitespace-pre-wrap rounded-md bg-surface p-6 font-mono text-[13px] leading-relaxed shadow-md">{text}</pre>
-    </div>
   );
 }

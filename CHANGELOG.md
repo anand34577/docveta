@@ -5,6 +5,60 @@ All notable changes to Docveta. The format follows
 
 ## [Unreleased]
 
+## [0.20.0] - 2026-12-25
+
+Also contains everything listed under 0.19.0, which had no downloads of its own.
+
+### Added
+- **Android without a server**: choose *Use without a server* to scan, import, search (also inside
+  scans), tag, note and file documents with no internet and no account. Nothing leaves the phone.
+- **Connect a server later** and the app offers to upload those documents, with their dates, tags,
+  senders, notes and the text it read. Each one stays on the phone until the server has confirmed all
+  of it. One the server already has can be merged into it, or uploaded as well.
+- **Android offline**: with the server out of reach you can still browse, search and edit. Changes are
+  sent in order once it is back. If somebody else changed the same detail meanwhile, the app asks which
+  one to keep; changes to other details go together.
+- Android: *Settings → Save a copy* writes the documents on the phone to a ZIP, and brings them back.
+- Android: a scan you haven't finished is still there after the app was closed.
+- API: `PUT /documents/{id}/pages` gives a document without text the text a client has read.
+
+### Security
+- API tokens can do only what their permissions say. An upload-only or read-only token could also read
+  document titles and people's email addresses, rename its owner, sign them out and remove their other
+  tokens. Changing the account now takes the new permission **Change your account**; the Android app has
+  it. **Scripts** that list spaces, tags or people need *Read documents*.
+- Two-step sign-in is no longer skipped when the database fails at that very moment.
+- The sign-in page shows only Docveta's own messages, never text from the address.
+
+### Fixed
+- Many edits or notes at the same moment (about 40 on a 12-core computer) froze the whole server.
+- Unused files are kept for a week from when their last document was deleted, not from when they were
+  stored, so a database backup always finds its files, as the backup guide promises.
+- Android: a title, place or note being typed is no longer lost when you open another tab or go back.
+- Android: photos and PDFs you import are searchable too when the server can't read text itself.
+- Two quick edits to a document (web and Android): the second was refused as if someone else had
+  changed it. A real change by someone else now only gets in the way when it is to the same detail.
+- Scheduled workflows reach every matching document, not only the newest 500.
+- The same file uploaded several times at once becomes one document.
+- **Assign next number** no longer fails for everyone after somebody types in the highest possible number.
+- Text files saved as UTF-16 or Windows-1252 (Notepad, bank exports) are accepted, searched and shown.
+- A document whose processing fails for good says so instead of showing "processing" for ever.
+- Messages say what to correct instead of "Some fields are invalid". Impossible dates and characters are
+  refused with a message rather than a server error, and no longer break the page.
+- A shared link to a text file shows the text.
+
+### Changed
+- Android: *Don't upload* keeps the document on the phone instead of deleting it, and signing out says
+  what hasn't been sent yet.
+- The Inbox, its count and "New" are about the documents you can review; people who only view a space
+  no longer have an Inbox they can't empty.
+- The audit log records documents deleted for ever, by a person or from the Trash after its time, and
+  describes every entry in plain words.
+- Web: grey text and warnings are darker (lighter in dark mode), so they are readable for more people.
+- Web: the notice about scans is one line, in plain words, and only where documents are listed.
+- Web: the sidebar shows where you are throughout Settings and Administration, and files without a
+  picture say what they are (CSV, TXT).
+
 ## [0.19.0] - 2026-12-24
 
 ### Security

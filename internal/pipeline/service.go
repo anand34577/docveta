@@ -235,7 +235,7 @@ func (s *Service) preprocess(ctx context.Context, a jobs.PreprocessArgs) error {
 			return err
 		}
 		pageCount = 1
-		embedded[1] = string(b)
+		embedded[1] = string(documents.TextUTF8(b))
 	default:
 		return s.fail(ctx, d, "This file type can't be processed yet.")
 	}
@@ -363,6 +363,50 @@ func sortedKeys(m map[int]string) []int {
 	}
 	slices.Sort(keys)
 	return keys
+}
+
+// GiveUp is called when a processing job has failed for the last time: without it the document
+// would show "processing" for good, with nothing left working on it.
+func (s *Service) GiveUp(ctx context.Context, kind string, args []byte) error {
+	var a struct {
+		DocumentID uuid.UUID `json:"document_id"`
+		RunID      uuid.UUID `json:"run_id"`
+		Version    int       `json:"version"`
+	}
+	switch kind {
+	case jobs.PreprocessArgs{}.Kind(), jobs.OCRFinalizeArgs{}.Kind(), jobs.ClassifyArgs{}.Kind(), jobs.SplitArgs{}.Kind():
+	default:
+		return nil
+	}
+	if err := json.Unmarshal(args, &a); err != nil {
+		return err
+	}
+	if a.RunID != uuid.Nil {
+		// Only the document's latest run: an older one was replaced and doesn't matter any more.
+		err := s.pool.QueryRow(ctx, `UPDATE ocr_runs r SET status='failed', finished_at=now() WHERE r.id=$1 AND r.status IN ('pending','running')
+			AND NOT EXISTS (SELECT 1 FROM ocr_runs n WHERE n.document_id=r.document_id AND n.created_at > r.created_at) RETURNING r.document_id`, a.RunID).Scan(&a.DocumentID)
+		if db.IsNoRows(err) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+	}
+	d, err := s.loadDoc(ctx, s.pool, a.DocumentID)
+	if db.IsNoRows(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var processing bool
+	if err := s.pool.QueryRow(ctx, `SELECT status='processing' FROM documents WHERE id=$1`, d.ID).Scan(&processing); err != nil {
+		return err
+	}
+	if d.Deleted || !processing || (a.Version > 0 && a.Version != d.CurrentVersion) {
+		return nil
+	}
+	return s.fail(ctx, d, "Something went wrong while processing this document. Your file is safe: choose Process again to retry.")
 }
 
 // fail marks a document as failed (it stays viewable/downloadable) and notifies the owner.

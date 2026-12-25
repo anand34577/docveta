@@ -18,7 +18,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material.icons.outlined.CloudUpload
 import androidx.compose.material.icons.outlined.ErrorOutline
+import androidx.compose.material.icons.outlined.PhoneAndroid
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material3.CircularProgressIndicator
@@ -111,6 +113,18 @@ fun StatusPill(doc: Document) {
     }
 }
 
+/** Where a document is, when that isn't simply the server. */
+@Composable
+fun PhonePill(doc: Document) {
+    val cs = MaterialTheme.colorScheme
+    when (doc.onPhone) {
+        "waiting" -> Pill("Waiting to upload", cs.surfaceVariant, cs.onSurfaceVariant, icon = Icons.Outlined.CloudUpload)
+        "only" -> Pill("On this phone", cs.surfaceVariant, cs.onSurfaceVariant, icon = Icons.Outlined.PhoneAndroid)
+        "changed" -> Pill("Change not sent yet", cs.surfaceVariant, cs.onSurfaceVariant, icon = Icons.Outlined.CloudUpload)
+        "problem" -> Pill("Change needs a decision", cs.errorContainer, cs.error, icon = Icons.Outlined.ErrorOutline)
+    }
+}
+
 /** The stage, with pages read so far while reading: "Reading text · 3 of 12 pages". */
 fun processingLabel(doc: Document): String {
     val label = stageLabel(doc.processingStage)
@@ -124,7 +138,7 @@ fun processingLabel(doc: Document): String {
 }
 
 fun stageLabel(stage: String) = when (stage) {
-    "awaiting_ocr" -> "Waiting to read text"
+    "awaiting_ocr" -> "Waiting for text reading"
     "ocr" -> "Reading text"
     "classifying", "indexing" -> "Organising"
     else -> "Processing"

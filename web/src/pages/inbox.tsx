@@ -243,7 +243,7 @@ export function InboxPage() {
                 </div>
               </Link>
               {/* Phones have no side-by-side review pane: mark reviewed straight from the list. */}
-              {!isDesktop && d.status === "ready" && me.spaces.find((s) => s.id === d.space.id)?.role !== "viewer" && (
+              {!isDesktop && d.status !== "processing" && me.spaces.find((s) => s.id === d.space.id)?.role !== "viewer" && (
                 <Button size="icon-sm" variant="secondary" className="absolute right-3 top-3" onClick={() => review(d.id)} aria-label={`Mark ${d.title} as reviewed`}>
                   <Check />
                 </Button>

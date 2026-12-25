@@ -1,5 +1,6 @@
 package app.docveta.android.ui
 
+import kotlinx.coroutines.flow.drop
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -84,6 +85,8 @@ import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -103,6 +106,7 @@ import androidx.core.content.FileProvider
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import app.docveta.android.AppContainer
+import app.docveta.android.data.savingOver
 import app.docveta.android.data.AiSuggestion
 import app.docveta.android.data.ApiException
 import app.docveta.android.data.CustomField
@@ -130,6 +134,8 @@ import java.io.File
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneOffset
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -167,6 +173,12 @@ class DocViewModel(private val c: AppContainer, val id: String) : ViewModel() {
 
     init {
         load()
+        // Its text was read, it was uploaded, or a change was sent: show how it is now.
+        viewModelScope.launch {
+            kotlinx.coroutines.flow.combine(c.library.changes, c.phone.refresh) { a, b -> a to b }.drop(1).collect {
+                if (doc?.onPhone.orEmpty().isNotEmpty() || doc?.isLocal == true) refresh()
+            }
+        }
     }
 
     /**
@@ -192,7 +204,7 @@ class DocViewModel(private val c: AppContainer, val id: String) : ViewModel() {
                     loadFile(d)
                     notes = runCatching { c.repo.notes(id) }.getOrDefault(notes)
                     suggestions = if (d.suggestionCount > 0) runCatching { c.repo.suggestions(id) }.getOrDefault(emptyList()) else emptyList()
-                    if (first || fields.isEmpty()) fields = runCatching { c.repo.customFields(d.space.id).filter { it.spaceId == d.space.id } }.getOrDefault(emptyList())
+                    if (!d.isLocal && (first || fields.isEmpty())) fields = runCatching { c.repo.customFields(d.space.id).filter { it.spaceId == d.space.id } }.getOrDefault(emptyList())
                     if (d.status != "processing") break
                 } catch (e: Exception) {
                     if (e is kotlinx.coroutines.CancellationException) throw e
@@ -223,7 +235,7 @@ class DocViewModel(private val c: AppContainer, val id: String) : ViewModel() {
             try {
                 block()
             } catch (e: ApiException) {
-                message = if (e.status == 412) "Someone else just changed this document. Reloaded." else e.message
+                message = if (e.status == 412) "Someone else changed the same detail just now. Their version is shown." else e.message
                 if (e.status == 412) load()
             } catch (e: Exception) {
                 if (e is kotlinx.coroutines.CancellationException) throw e
@@ -234,11 +246,47 @@ class DocViewModel(private val c: AppContainer, val id: String) : ViewModel() {
         }
     }
 
+    /**
+     * As [act], for what was typed or chosen: leaving the screen must not stop it from being saved,
+     * and when it couldn't be, that is said wherever one is by then.
+     */
+    private fun save(block: suspend () -> Unit) {
+        c.appScope.launch {
+            busy = true
+            try {
+                block()
+            } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                val conflict = (e as? ApiException)?.status == 412
+                message = if (conflict) "Someone else changed the same detail just now. Their version is shown." else e.friendly()
+                if (left) android.widget.Toast.makeText(c.context, "“${doc?.title.orEmpty()}” wasn't changed. $message", android.widget.Toast.LENGTH_LONG).show()
+                else if (conflict) load()
+            } finally {
+                busy = false
+            }
+        }
+    }
+
+    private var left = false
+    override fun onCleared() { left = true }
+
     private fun updated(d: Document) {
         val spaceChanged = doc?.space?.id != d.space.id
         doc = d
         if (spaceChanged) viewModelScope.launch { fields = runCatching { c.repo.customFields(d.space.id).filter { it.spaceId == d.space.id } }.getOrDefault(emptyList()) }
         viewModelScope.launch { loadFile(d) }
+    }
+
+    private val edits = Mutex()
+
+    /**
+     * Edits go one after the other, each on top of the one before: sent side by side, the second
+     * was refused as if someone else had changed the document. When someone really has, the edit
+     * still goes in unless it is about the very detail ([field]) they changed.
+     */
+    private suspend fun edit(field: (Document) -> Any?, send: suspend (Int) -> Document) = edits.withLock {
+        val before = doc ?: return@withLock
+        updated(savingOver(before, field, send) { c.repo.document(id) })
     }
 
     // What is on its way to the server: the field saves on Done, on its tick and when it's left,
@@ -251,21 +299,21 @@ class DocViewModel(private val c: AppContainer, val id: String) : ViewModel() {
         val t = title.trim()
         if (t.isEmpty() || t == d.title || t == savingTitle) return
         savingTitle = t
-        act { try { updated(c.repo.setTitle(id, t, d.version)) } finally { savingTitle = null } }
+        save { try { edit({ it.title }) { v -> c.repo.setTitle(id, t, v) } } finally { savingTitle = null } }
     }
 
-    fun setDate(iso: String?) = doc?.let { d -> act { updated(c.repo.setDate(id, iso, d.version)) } }
-    fun setCorrespondent(t: Taxonomy?) = doc?.let { d -> act { updated(c.repo.setCorrespondent(id, t?.id, d.version)) } }
-    fun setType(t: Taxonomy?) = doc?.let { d -> act { updated(c.repo.setType(id, t?.id, d.version)) } }
-    fun setTags(ids: List<String>) = doc?.let { d -> act { updated(c.repo.setTags(id, ids, d.version)) } }
-    fun setField(fieldId: String, value: JsonElement) = doc?.let { d -> act { updated(c.repo.setCustomField(id, fieldId, value, d.version)) } }
-    fun moveTo(spaceId: String) = doc?.let { d -> act { updated(c.repo.setSpace(id, spaceId, d.version)); message = "Moved" } }
-    fun setLanguage(lang: String) = doc?.let { d -> act { updated(c.repo.setLanguage(id, lang, d.version)) } }
+    fun setDate(iso: String?) = save { edit({ it.documentDate }) { v -> c.repo.setDate(id, iso, v) } }
+    fun setCorrespondent(t: Taxonomy?) = save { edit({ it.correspondent?.id }) { v -> c.repo.setCorrespondent(id, t?.id, v) } }
+    fun setType(t: Taxonomy?) = save { edit({ it.documentType?.id }) { v -> c.repo.setType(id, t?.id, v) } }
+    fun setTags(ids: List<String>) = save { edit({ d -> d.tags.map { it.id }.toSet() }) { v -> c.repo.setTags(id, ids, v) } }
+    fun setField(fieldId: String, value: JsonElement) = save { edit({ d -> d.customFields.firstOrNull { it.fieldId == fieldId }?.value }) { v -> c.repo.setCustomField(id, fieldId, value, v) } }
+    fun moveTo(spaceId: String) = act { edit({ it.space.id }) { v -> c.repo.setSpace(id, spaceId, v) }; message = "Moved" }
+    fun setLanguage(lang: String) = save { edit({ it.language }) { v -> c.repo.setLanguage(id, lang, v) } }
     fun setLocation(where: String) {
         val d = doc ?: return
         if (where == d.physicalLocation || where == savingLocation) return
         savingLocation = where
-        act { try { updated(c.repo.setLocation(id, where, d.version)) } finally { savingLocation = null } }
+        save { try { edit({ it.physicalLocation }) { v -> c.repo.setLocation(id, where, v) } } finally { savingLocation = null } }
     }
     fun assignAsn() = act { val d = c.repo.assignAsn(id); updated(d); message = "Archive number ${d.asn} assigned. Write it on the paper original." }
 
@@ -298,7 +346,21 @@ class DocViewModel(private val c: AppContainer, val id: String) : ViewModel() {
         }
     }
 
-    fun addNote(body: String) = act { notes = listOf(c.repo.addNote(id, body)) + notes; doc = doc?.copy(noteCount = (doc?.noteCount ?: 0) + 1) }
+    /** What is being written: kept when another tab is opened, and until it is saved. */
+    var draft by mutableStateOf("")
+    fun addNote() {
+        val body = draft.trim()
+        draft = ""
+        save {
+            try {
+                notes = listOf(c.repo.addNote(id, body)) + notes
+                doc = doc?.copy(noteCount = (doc?.noteCount ?: 0) + 1)
+            } catch (e: Exception) {
+                if (draft.isBlank()) draft = body // to try again
+                throw e
+            }
+        }
+    }
     fun deleteNote(n: Note) = act { c.repo.deleteNote(id, n.id); notes = notes.filterNot { it.id == n.id }; doc = doc?.copy(noteCount = ((doc?.noteCount ?: 1) - 1).coerceAtLeast(0)) }
 
     fun resolve(accept: Boolean, ids: List<String>? = null) = act {
@@ -354,7 +416,9 @@ fun DocumentScreen(id: String, startPage: Int = 0, onBack: () -> Unit, onOpenDoc
     var shareLink by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
     val find = remember { PdfFindState() }
-    val canEdit = doc != null && me.spaces.firstOrNull { it.id == doc.space.id }?.canWrite == true && doc.deletedAt == null
+    val mine = doc != null && (doc.isLocal || me.spaces.firstOrNull { it.id == doc.space.id }?.canWrite == true)
+    val canEdit = doc != null && mine && doc.deletedAt == null
+    var sending by remember { mutableStateOf(false) }
 
     LaunchedEffect(vm.message) {
         vm.message?.let {
@@ -386,19 +450,21 @@ fun DocumentScreen(id: String, startPage: Int = 0, onBack: () -> Unit, onOpenDoc
                                 if (doc.deletedAt == null) {
                                     DropdownMenuItem(text = { Text("Open in another app") }, leadingIcon = { Icon(Icons.AutoMirrored.Outlined.OpenInNew, null) }, onClick = { menu = false; scope.launch { vm.originalFile()?.let { openFile(ctx, it, doc.mimeType) } } })
                                     if (doc.hasArchive) DropdownMenuItem(text = { Text("Share searchable PDF") }, leadingIcon = { Icon(Icons.Outlined.Download, null) }, onClick = { menu = false; scope.launch { vm.downloaded("archive")?.let { shareFile(ctx, it, "application/pdf") } } })
-                                    DropdownMenuItem(text = { Text("Share with a link") }, leadingIcon = { Icon(Icons.Outlined.Link, null) }, onClick = { menu = false; shareLink = true })
-                                    if (ai.chat && doc.status == "ready") DropdownMenuItem(text = { Text("Ask about this document") }, leadingIcon = { Icon(Icons.Outlined.QuestionAnswer, null) }, onClick = { menu = false; onNavigate("ask/doc/${doc.id}") })
+                                    if (doc.onPhone == "only") DropdownMenuItem(text = { Text("Upload to the server") }, leadingIcon = { Icon(Icons.Outlined.Upload, null) }, onClick = { menu = false; sending = true })
+                                    if (!doc.isLocal) DropdownMenuItem(text = { Text("Share with a link") }, leadingIcon = { Icon(Icons.Outlined.Link, null) }, onClick = { menu = false; shareLink = true })
+                                    if (ai.chat && !doc.isLocal && doc.status == "ready") DropdownMenuItem(text = { Text("Ask about this document") }, leadingIcon = { Icon(Icons.Outlined.QuestionAnswer, null) }, onClick = { menu = false; onNavigate("ask/doc/${doc.id}") })
                                     if (canEdit) {
-                                        if (doc.pagesEditable) DropdownMenuItem(text = { Text("Arrange pages") }, leadingIcon = { Icon(Icons.Outlined.GridView, null) }, onClick = { menu = false; onNavigate("doc/${doc.id}/pages") })
+                                        if (doc.pagesEditable && !doc.isLocal) DropdownMenuItem(text = { Text("Arrange pages") }, leadingIcon = { Icon(Icons.Outlined.GridView, null) }, onClick = { menu = false; onNavigate("doc/${doc.id}/pages") })
                                         if (doc.status == "needs_password") DropdownMenuItem(text = { Text("Enter PDF password") }, leadingIcon = { Icon(Icons.Outlined.LockOpen, null) }, onClick = { menu = false; unlock = true })
-                                        if (ai.chat) DropdownMenuItem(text = { Text("Suggest tags with AI") }, leadingIcon = { Icon(Icons.Outlined.AutoAwesome, null) }, onClick = { menu = false; vm.askAi() })
+                                        if (ai.chat && !doc.isLocal) DropdownMenuItem(text = { Text("Suggest tags with AI") }, leadingIcon = { Icon(Icons.Outlined.AutoAwesome, null) }, onClick = { menu = false; vm.askAi() })
                                         HorizontalDivider()
-                                        DropdownMenuItem(text = { Text("Process again") }, leadingIcon = { Icon(Icons.Outlined.Refresh, null) }, onClick = { menu = false; vm.reprocess(false) })
-                                        DropdownMenuItem(text = { Text("Re-read text (force OCR)") }, leadingIcon = { Icon(Icons.AutoMirrored.Outlined.TextSnippet, null) }, onClick = { menu = false; vm.reprocess(true) })
+                                        if (doc.isLocal) DropdownMenuItem(text = { Text("Read the text again") }, leadingIcon = { Icon(Icons.AutoMirrored.Outlined.TextSnippet, null) }, onClick = { menu = false; vm.reprocess(true) })
+                                        else DropdownMenuItem(text = { Text("Process again") }, leadingIcon = { Icon(Icons.Outlined.Refresh, null) }, onClick = { menu = false; vm.reprocess(false) })
+                                        if (!doc.isLocal) DropdownMenuItem(text = { Text("Re-read text (force OCR)") }, leadingIcon = { Icon(Icons.AutoMirrored.Outlined.TextSnippet, null) }, onClick = { menu = false; vm.reprocess(true) })
                                         HorizontalDivider()
                                         DropdownMenuItem(text = { Text("Move to Trash") }, leadingIcon = { Icon(Icons.Outlined.Delete, null) }, onClick = { menu = false; vm.moveToTrash { onBack() } })
                                     }
-                                } else if (me.spaces.firstOrNull { it.id == doc.space.id }?.canWrite == true) {
+                                } else if (mine) {
                                     DropdownMenuItem(text = { Text("Delete forever", color = MaterialTheme.colorScheme.error) }, leadingIcon = { Icon(Icons.Outlined.Delete, null, tint = MaterialTheme.colorScheme.error) }, onClick = { menu = false; confirmDelete = true })
                                 }
                             }
@@ -415,7 +481,8 @@ fun DocumentScreen(id: String, startPage: Int = 0, onBack: () -> Unit, onOpenDoc
                 else -> {
                     val tabs = buildList {
                         add("preview" to "Preview"); add("details" to "Details"); add("notes" to ("Notes" + if (doc.noteCount > 0) " (${doc.noteCount})" else ""))
-                        add("text" to "Text"); add("versions" to "Versions"); if (ai.embeddings) add("similar" to "Similar"); add("history" to "History")
+                        add("text" to "Text")
+                        if (!doc.isLocal) { add("versions" to "Versions"); if (ai.embeddings) add("similar" to "Similar"); add("history" to "History") }
                     }
                     val current = tabs.getOrNull(tab)?.first ?: "preview"
                     ScrollableTabRow(tabs.indexOfFirst { it.first == current }.coerceAtLeast(0), edgePadding = 8.dp) {
@@ -436,6 +503,7 @@ fun DocumentScreen(id: String, startPage: Int = 0, onBack: () -> Unit, onOpenDoc
             }
         }
     }
+    if (sending) SendToServerDialog(listOf(id), onDismiss = { sending = false })
     if (unlock && doc != null) PasswordDialog({ unlock = false }) { pw -> vm.unlock(pw) { ok -> if (ok) unlock = false } }
     if (shareLink && doc != null) ShareLinkSheet(vm, { shareLink = false })
     if (confirmDelete) ConfirmDialog("Delete forever?", "“${doc?.title}” will be permanently deleted. This can't be undone.", "Delete forever", destructive = true, onDismiss = { confirmDelete = false }) { vm.deleteForever(onBack) }
@@ -486,6 +554,7 @@ private fun Details(vm: DocViewModel, doc: Document, canEdit: Boolean, onOpenCol
     var picker by remember { mutableStateOf<String?>(null) }
     var datePicker by remember { mutableStateOf(false) }
     var more by remember { mutableStateOf(false) }
+    OnLeaving { if (canEdit) { vm.rename(title); vm.setLocation(location) } }
     Column(Modifier.fillMaxSize().imePadding().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
         if (doc.status == "processing") Row(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.primaryContainer, RoundedCornerShape(12.dp)).padding(12.dp)) {
             Column {
@@ -505,10 +574,12 @@ private fun Details(vm: DocViewModel, doc: Document, canEdit: Boolean, onOpenCol
                 }
             }
         }
+        if (doc.onPhone.isNotEmpty()) Row { PhonePill(doc) }
         if (vm.suggestions.isNotEmpty() && canEdit) SuggestionsCard(vm)
         OutlinedTextField(
             // Leaving the field saves it, as on the web: a new title typed and then abandoned was lost.
-            title, { title = it }, label = { Text("Title") }, modifier = Modifier.fillMaxWidth().onFocusChanged { if (!it.isFocused && canEdit) vm.rename(title) }, enabled = canEdit, singleLine = false, maxLines = 3,
+            // Enter on a keyboard is Done: a title has one line, however many it is shown on.
+            title, { title = it.replace('\n', ' '); if ('\n' in it && canEdit) vm.rename(title) }, label = { Text("Title") }, modifier = Modifier.fillMaxWidth().onFocusChanged { if (!it.isFocused && canEdit) vm.rename(title) }, enabled = canEdit, singleLine = false, maxLines = 3,
             trailingIcon = { if (title.trim() != doc.title && title.isNotBlank()) IconButton({ vm.rename(title) }) { Icon(Icons.Filled.Check, "Save title") } },
             keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(imeAction = androidx.compose.ui.text.input.ImeAction.Done), keyboardActions = androidx.compose.foundation.text.KeyboardActions(onDone = { vm.rename(title) }),
         )
@@ -522,7 +593,7 @@ private fun Details(vm: DocViewModel, doc: Document, canEdit: Boolean, onOpenCol
                 if (canEdit) Box(Modifier.clip(RoundedCornerShape(8.dp)).clickable { picker = "tags" }.background(MaterialTheme.colorScheme.surfaceVariant).padding(horizontal = 10.dp, vertical = 4.dp)) { Text(if (doc.tags.isEmpty()) "Add tags" else "Edit", style = MaterialTheme.typography.labelMedium) }
             }
         }
-        DocumentCollections(doc.id, canAdd = true, onOpen = onOpenCollection)
+        if (!doc.isLocal) DocumentCollections(doc.id, canAdd = true, onOpen = onOpenCollection)
         if (vm.fields.isNotEmpty()) {
             HorizontalDivider()
             vm.fields.forEach { f -> CustomFieldEditor(f, doc.customFields.firstOrNull { it.fieldId == f.id }?.value ?: JsonNull, canEdit, me.dateFormat, doc.title) { v -> vm.setField(f.id, v) } }
@@ -539,14 +610,14 @@ private fun Details(vm: DocViewModel, doc: Document, canEdit: Boolean, onOpenCol
         }
         if (more) {
             val spaces = me.spaces.filter { it.canWrite || it.id == doc.space.id }
-            SelectField("Space", spaces.map { it.id to it.label }, doc.space.id, Modifier.fillMaxWidth(), enabled = canEdit, supporting = "Moving keeps tags and sender by matching names in the new space.") { if (it != doc.space.id) vm.moveTo(it) }
+            if (!doc.isLocal) SelectField("Space", spaces.map { it.id to it.label }, doc.space.id, Modifier.fillMaxWidth(), enabled = canEdit, supporting = "Moving keeps tags and sender by matching names in the new space.") { if (it != doc.space.id) vm.moveTo(it) }
             SelectField("Language", languageOptions(doc.language), doc.language, Modifier.fillMaxWidth(), enabled = canEdit, supporting = "Used for text recognition and search.") { vm.setLanguage(it) }
             OutlinedTextField(
                 location, { location = it }, label = { Text("Where is the paper original?") }, placeholder = { Text("e.g. Blue folder, cupboard 2") }, modifier = Modifier.fillMaxWidth().onFocusChanged { if (!it.isFocused && canEdit) vm.setLocation(location) }, enabled = canEdit, singleLine = true,
                 trailingIcon = { if (location != doc.physicalLocation) IconButton({ vm.setLocation(location) }) { Icon(Icons.Filled.Check, "Save") } },
                 keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(imeAction = androidx.compose.ui.text.input.ImeAction.Done), keyboardActions = androidx.compose.foundation.text.KeyboardActions(onDone = { vm.setLocation(location) }),
             )
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            if (!doc.isLocal) Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("Archive number (ASN)", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 if (doc.asn != null) Text("#${doc.asn}", style = MaterialTheme.typography.titleSmall)
                 else OutlinedButton({ vm.assignAsn() }, enabled = canEdit) { Text("Assign next number") }
@@ -646,8 +717,10 @@ private fun CustomFieldEditor(f: CustomField, value: JsonElement, canEdit: Boole
         else -> {
             var text by remember(f.id, text0) { mutableStateOf(text0) }
             val numeric = f.dataType == "integer" || f.dataType == "decimal" || f.dataType == "monetary"
+            var sent by remember(f.id, text0) { mutableStateOf(text0) }
             fun commit() {
-                if (text == text0) return
+                if (text == sent || !canEdit) return
+                sent = text
                 val t = text.trim()
                 onSave(when {
                     t.isEmpty() -> JsonNull
@@ -656,14 +729,22 @@ private fun CustomFieldEditor(f: CustomField, value: JsonElement, canEdit: Boole
                     else -> JsonPrimitive(t)
                 })
             }
+            OnLeaving { commit() }
             OutlinedTextField(
-                text, { text = it }, label = { Text(label) }, modifier = Modifier.fillMaxWidth(), enabled = canEdit, singleLine = f.dataType != "longtext", minLines = if (f.dataType == "longtext") 3 else 1,
+                text, { text = it }, label = { Text(label) }, modifier = Modifier.fillMaxWidth().onFocusChanged { if (!it.isFocused) commit() }, enabled = canEdit, singleLine = f.dataType != "longtext", minLines = if (f.dataType == "longtext") 3 else 1,
                 trailingIcon = { if (text != text0) IconButton(::commit) { Icon(Icons.Filled.Check, "Save ${f.name}") } },
                 keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = when { numeric -> KeyboardType.Decimal; f.dataType == "url" -> KeyboardType.Uri; else -> KeyboardType.Text }, imeAction = if (f.dataType == "longtext") androidx.compose.ui.text.input.ImeAction.Default else androidx.compose.ui.text.input.ImeAction.Done),
                 keyboardActions = androidx.compose.foundation.text.KeyboardActions(onDone = { commit() }),
             )
         }
     }
+}
+
+/** Runs [save] when this part of the screen goes away: another tab, Back, or turning the phone. */
+@Composable
+private fun OnLeaving(save: () -> Unit) {
+    val now by rememberUpdatedState(save)
+    DisposableEffect(Unit) { onDispose { now() } }
 }
 
 @Composable
@@ -718,7 +799,6 @@ private val mentionRe = Regex("@\\[([^\\]]{1,80})]\\(([0-9a-fA-F-]{36})\\)")
 @Composable
 private fun NotesTab(vm: DocViewModel, canEdit: Boolean) {
     val c = LocalContainer.current
-    var text by remember { mutableStateOf("") }
     var mentioning by remember { mutableStateOf(false) }
     val confirm = rememberConfirmation()
     val people = rememberLoader { runCatching { c.repo.directory() }.getOrDefault(emptyList()) }
@@ -738,9 +818,9 @@ private fun NotesTab(vm: DocViewModel, canEdit: Boolean) {
         }
         if (canEdit) Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.Bottom) {
             IconButton({ mentioning = true }) { Icon(Icons.Outlined.AlternateEmail, "Mention someone") }
-            OutlinedTextField(text, { text = it }, Modifier.weight(1f), placeholder = { Text("Add a note…") }, maxLines = 4, shape = RoundedCornerShape(20.dp))
+            OutlinedTextField(vm.draft, { vm.draft = it }, Modifier.weight(1f), placeholder = { Text("Add a note…") }, maxLines = 4, shape = RoundedCornerShape(20.dp))
             Spacer(Modifier.width(8.dp))
-            IconButton({ vm.addNote(text.trim()); text = "" }, enabled = text.isNotBlank()) { Icon(Icons.AutoMirrored.Outlined.Send, "Add note") }
+            IconButton(vm::addNote, enabled = vm.draft.isNotBlank()) { Icon(Icons.AutoMirrored.Outlined.Send, "Add note") }
         }
     }
     if (mentioning) AlertDialog(
@@ -749,7 +829,7 @@ private fun NotesTab(vm: DocViewModel, canEdit: Boolean) {
             Column(Modifier.verticalScroll(rememberScrollState())) {
                 Text("They get a notification. Only people with access to this space can see the note.", style = MaterialTheme.typography.bodySmall)
                 people.data.orEmpty().forEach { p ->
-                    Row(Modifier.fillMaxWidth().clickable { text = (text.trimEnd() + " @[${p.displayName}](${p.id}) ").trimStart(); mentioning = false }.padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Row(Modifier.fillMaxWidth().clickable { vm.draft = (vm.draft.trimEnd() + " @[${p.displayName}](${p.id}) ").trimStart(); mentioning = false }.padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                         Initials(p.displayName, 28.dp)
                         Spacer(Modifier.width(10.dp))
                         Text(p.displayName)

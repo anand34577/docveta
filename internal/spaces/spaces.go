@@ -5,6 +5,7 @@ package spaces
 import (
 	"context"
 	"maps"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -108,6 +109,13 @@ func (s *Service) RoleOf(ctx context.Context, q db.Querier, userID, spaceID uuid
 // Require returns nil when the principal may perform action a in the space. Missing
 // spaces and spaces the user cannot see both return NotFound to avoid leaking existence.
 func (s *Service) Require(ctx context.Context, p *auth.Principal, spaceID uuid.UUID, a Action) (Role, error) {
+	return s.RequireIn(ctx, s.pool, p, spaceID, a)
+}
+
+// RequireIn is Require on the caller's connection. Inside a transaction it must be used instead
+// of Require: a transaction that waits for a second connection from the pool deadlocks the
+// whole server once every connection is held by one like it.
+func (s *Service) RequireIn(ctx context.Context, q db.Querier, p *auth.Principal, spaceID uuid.UUID, a Action) (Role, error) {
 	if p == nil {
 		return "", apperr.Unauthorized("")
 	}
@@ -124,7 +132,7 @@ func (s *Service) Require(ctx context.Context, p *auth.Principal, spaceID uuid.U
 	if !scopeOK {
 		return "", apperr.Forbidden("This token doesn't have the required scope")
 	}
-	r, err := s.RoleOf(ctx, s.pool, p.UserID, spaceID)
+	r, err := s.RoleOf(ctx, q, p.UserID, spaceID)
 	if err != nil {
 		return "", err
 	}
@@ -145,6 +153,15 @@ func (s *Service) Require(ctx context.Context, p *auth.Principal, spaceID uuid.U
 // VisibleSpaceIDs lists the spaces whose documents the user can see.
 func (s *Service) VisibleSpaceIDs(ctx context.Context, userID uuid.UUID) ([]uuid.UUID, error) {
 	rows, err := s.pool.Query(ctx, `SELECT space_id FROM space_members WHERE user_id=$1`, userID)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
+}
+
+// EditableSpaceIDs lists the spaces whose documents the user can change (and so review).
+func (s *Service) EditableSpaceIDs(ctx context.Context, userID uuid.UUID) ([]uuid.UUID, error) {
+	rows, err := s.pool.Query(ctx, `SELECT space_id FROM space_members WHERE user_id=$1 AND role <> 'viewer'`, userID)
 	if err != nil {
 		return nil, err
 	}
@@ -341,8 +358,19 @@ func (in *Input) validate(create bool) error {
 	if in.Description != nil && len(*in.Description) > 500 {
 		v.Add("description", "Description is too long")
 	}
+	if in.Color != nil && *in.Color != "" && !colorRe.MatchString(*in.Color) {
+		v.Add("color", "Use a colour name like blue, or one like #4f46e5")
+	}
+	if in.DefaultLanguage != nil && !langRe.MatchString(*in.DefaultLanguage) {
+		v.Add("default_language", "Use a language code like en, hi or ta")
+	}
 	return v.Err()
 }
+
+var (
+	colorRe = regexp.MustCompile(`^(#[0-9a-fA-F]{6}|[a-z]{2,20})$`)
+	langRe  = regexp.MustCompile(`^[a-z]{2,3}(-[A-Za-z0-9]{2,8})*$`)
+)
 
 // Create makes a shared space owned by the caller.
 func (s *Service) Create(ctx context.Context, p *auth.Principal, in Input) (*Space, error) {

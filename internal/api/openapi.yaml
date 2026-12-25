@@ -991,6 +991,7 @@ paths:
       - name: inbox
         in: query
         schema: *id007
+        description: "true: your Inbox, the documents waiting for review in spaces you can edit"
       - name: status
         in: query
         schema: *id002
@@ -1434,6 +1435,44 @@ paths:
                     type: array
                     items:
                       $ref: '#/components/schemas/Page'
+        default: *id001
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    put:
+      summary: Give the text a client read itself
+      description: >-
+        Fills in the text of a document that has none yet, so that it can be searched. Existing
+        text is left as it is, and text the server reads later replaces this.
+      tags:
+      - documents
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - pages
+              properties:
+                pages:
+                  type: array
+                  items:
+                    type: object
+                    required:
+                    - page_no
+                    - text
+                    properties:
+                      page_no:
+                        type: integer
+                      text:
+                        type: string
+      responses:
+        '204': *id003
         default: *id001
       parameters:
       - name: id
@@ -4621,7 +4660,11 @@ components:
     bearerToken:
       type: http
       scheme: bearer
-      description: Personal access token (`dvt_pat_…`) created in Settings → API tokens.
+      description: >-
+        Personal access token (`dvt_pat_…`) created in Settings → API tokens. Its permissions:
+        `documents:read` for everything that reads, `documents:write` for changes (and reading),
+        `upload` for uploading only, `account` for `/me/…` and notification channels,
+        `admin` for `/admin/…`. `GET /me` works with every token. Without the permission: 403.
     workerToken:
       type: http
       scheme: bearer

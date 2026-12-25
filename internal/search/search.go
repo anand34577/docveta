@@ -186,6 +186,10 @@ func (s *Service) Search(ctx context.Context, p *auth.Principal, q Query) (*Resu
 		return nil, apperr.Unauthorized("")
 	}
 	visible, err := s.spaces.VisibleSpaceIDs(ctx, p.UserID)
+	if q.Inbox != nil && *q.Inbox {
+		// The Inbox is what this person can review: in spaces they only view, that's others' work.
+		visible, err = s.spaces.EditableSpaceIDs(ctx, p.UserID)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -203,8 +207,28 @@ func (s *Service) Matches(ctx context.Context, spaceID, docID uuid.UUID, q Query
 	return len(res.Hits) > 0, nil
 }
 
+// Validate checks the dates of a query, which would otherwise only fail in the database.
+func (q *Query) Validate() error {
+	var v apperr.Validation
+	for _, d := range []struct {
+		field string
+		val   *string
+	}{{"date_from", q.DateFrom}, {"date_to", q.DateTo}} {
+		if d.val == nil {
+			continue
+		}
+		if t, err := time.Parse("2006-01-02", *d.val); err != nil || t.Year() < 1 {
+			v.Add(d.field, "Use dates like 2026-12-31")
+		}
+	}
+	return v.Err()
+}
+
 // run executes a query within the given visible spaces.
 func (s *Service) run(ctx context.Context, visible []uuid.UUID, q Query) (*Result, error) {
+	if err := q.Validate(); err != nil {
+		return nil, err
+	}
 	var err error
 	spaceIDs := visible
 	if len(q.SpaceIDs) > 0 {

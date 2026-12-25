@@ -1,6 +1,6 @@
 # Docveta for Android
 
-Kotlin + Jetpack Compose client for a Docveta server.
+Kotlin + Jetpack Compose client for a Docveta server. It also works on its own, without one.
 
 Scanning is the app's own: live page detection, automatic capture, gallery import, crop with corner
 and edge handles, perspective correction, filters and the PDF writer are plain Kotlin in
@@ -41,11 +41,30 @@ page arranging, Ask, spaces (members, tags, correspondents, types, custom fields
 scanning), settings (profile, security, notifications, tokens) and, for administrators, the whole
 Administration area. It can also set up a new server and accept invitation links.
 
-Scanning works without the server: scans wait in the upload queue. The phone can also read a
+The phone can also read a
 scan's text itself (Settings → This phone) and send a searchable PDF. It uses the same PaddleOCR
 models as the server's OCR engine, on ONNX Runtime (`scan/PpOcr.kt`, `scan/OnnxOcr.kt`), offline
 and without Google services. English and Devanagari come with the app; Tamil, Telugu and Kannada
 are downloaded once from the release when needed. 32-bit phones leave reading to the server.
+
+## Without a server, and offline
+
+*Use without a server* on the first screen keeps everything on the phone. The screens don't know the
+difference: every request goes through `ApiClient.send`, and `data/PhoneSide.kt` answers it.
+
+- `data/Library.kt` holds the documents that are only on this phone, one folder each (the file,
+  `doc.json`, `text.json`), written so that a crash leaves the old or the new state. Ids start with `local-`.
+- `data/Mirror.kt` holds, per account, what the phone knows of the server's documents and the queue of
+  changes made offline. They are sent in order; a change to a detail somebody else changed too waits
+  for a decision (Uploads screen).
+- `upload/UploadManager.kt` sends the library's documents: file, then details, notes and text. The
+  copy on the phone goes only after the server's document has been checked.
+- `data/LocalSearch.kt` understands the same search words as the server.
+
+Not available without a connection: sharing links, versions, page arranging, Ask, custom fields of
+documents on the phone, and files of server documents never opened on this phone.
+
+*Settings → Save a copy* writes a ZIP (not encrypted) of the documents on the phone and reads it back.
 
 ## Signing in
 
@@ -63,4 +82,4 @@ that only offer single sign-on: create a token in the web app (Settings, API tok
   sign in only with single sign-on do these in a browser.
 - Phones signed in before administration came to the app: Administration asks for the password
   once to get a token with the admin permission.
-- Works online only; there is no offline copy of the library yet.
+- Offline, documents on the server can be searched by their details, not by the text inside them.

@@ -1,5 +1,15 @@
 package app.docveta.android.ui
 
+import app.docveta.android.data.Change
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.PhoneAndroid
+import androidx.compose.material3.FilledTonalButton
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -69,18 +79,32 @@ fun MoreScreen(onNavigate: (String) -> Unit, uploadsActive: Int) {
     val me = LocalMe.current
     val stats = LocalStats.current
     val pickFiles = LocalPickFiles.current
+    val c = LocalContainer.current
+    val local = c.session.localOnly
+    val rev by c.library.changes.collectAsStateWithLifecycle()
+    val onlyHere = remember(rev) { c.library.all().count { !c.phone.waits(it) } }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
         Row(Modifier.fillMaxWidth().clickable { onNavigate("settings/profile") }.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
             Initials(me.displayName, 48.dp)
             Spacer(Modifier.width(14.dp))
             Column {
                 Text(me.displayName, style = MaterialTheme.typography.titleMedium)
-                Text(me.email, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(if (local) "On this phone only, no server" else me.email, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
         HorizontalDivider()
-        Item(Icons.Outlined.UploadFile, "Upload files", "PDFs, photos and Office files from this phone") { pickFiles() }
-        Item(Icons.Outlined.CloudUpload, "Uploads", if (uploadsActive > 0) "$uploadsActive in progress" else "Waiting and finished uploads") { onNavigate("uploads") }
+        Item(Icons.Outlined.UploadFile, if (local) "Add files" else "Upload files", "PDFs, photos and Office files from this phone") { pickFiles() }
+        if (local) {
+            Item(Icons.Outlined.DeleteOutline, "Trash", stats?.trash?.takeIf { it > 0 }?.let { plural(it, "document") }) { onNavigate("trash") }
+            Item(Icons.Outlined.Settings, "Settings", "Connect a server, save a copy, scanner, app lock") { onNavigate("settings") }
+            Spacer(Modifier.height(24.dp))
+            return@Column
+        }
+        Item(Icons.Outlined.CloudUpload, "Uploads", when {
+            uploadsActive > 0 -> "$uploadsActive in progress"
+            onlyHere > 0 -> "${plural(onlyHere, "document")} only on this phone"
+            else -> "Waiting and finished uploads"
+        }) { onNavigate("uploads") }
         Item(Icons.Outlined.Notifications, "Notifications", null) { onNavigate("notifications") }
         Item(Icons.Outlined.CollectionsBookmark, "Collections", "Related documents kept together: the car, the house, a trip") { onNavigate("collections") }
         Item(Icons.Outlined.Bookmark, "Saved views", "Your saved searches and filters") { onNavigate("settings/views") }
@@ -120,17 +144,83 @@ private fun Item(icon: androidx.compose.ui.graphics.vector.ImageVector, title: S
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+/** What a change made offline was about: "Title, tags". */
+private fun what(c: Change): String = when (c.kind) {
+    "trash" -> "Move to Trash"
+    "restore" -> "Restore from Trash"
+    "note" -> "Note: ${c.note}"
+    else -> c.update.keys.map(::detailName).distinct().joinToString(", ").replaceFirstChar { it.uppercase() }
+}
+
+private fun detailName(k: String) = when (k) {
+    "document_date" -> "date"
+    "correspondent_name" -> "sender"
+    "document_type_name" -> "type"
+    "add_tag_names", "remove_tag_names" -> "tags"
+    "physical_location" -> "place of the paper original"
+    "custom_fields" -> "fields"
+    "inbox" -> "reviewed"
+    else -> k
+}
+
+private fun shown(v: JsonElement?): String = (v as? JsonPrimitive)?.contentOrNull?.ifBlank { null } ?: if (v is kotlinx.serialization.json.JsonObject) v.values.joinToString(", ") { shown(it) } else "nothing"
+
+/** A change made offline: waiting to be sent, or refused and waiting for a decision. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ChangeRow(ch: Change, onOpen: () -> Unit, onMine: () -> Unit, onDrop: () -> Unit) {
+    val error = ch.error
+    Column(Modifier.fillMaxWidth().clickable(onClick = onOpen).padding(horizontal = 16.dp, vertical = 10.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            if (error != null) Icon(Icons.Outlined.ErrorOutline, null, tint = MaterialTheme.colorScheme.error) else Icon(Icons.Outlined.Edit, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text(ch.title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyLarge)
+                Text(what(ch) + if (error == null) " · waiting to be sent" else "", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2)
+                if (error != null) Text(error, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                ch.theirs?.forEach { (k, v) ->
+                    Text("${detailName(k).replaceFirstChar { it.uppercase() }}: yours is “${shown(ch.update[k])}”, on the server it's “${shown(v)}”", style = MaterialTheme.typography.bodySmall)
+                }
+            }
+        }
+        if (error != null) FlowRow(Modifier.padding(top = 6.dp, start = 36.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilledTonalButton(onMine) { Text(if (ch.theirs != null) "Use mine" else "Try again") }
+            TextButton(onDrop) { Text(if (ch.theirs != null) "Keep the server's" else "Give up") }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun UploadsScreen(onBack: () -> Unit, onOpen: (String) -> Unit) {
     val c = LocalContainer.current
     val items by c.uploads.items.collectAsStateWithLifecycle()
+    val changes by (c.phone.mirror?.changes ?: remember { kotlinx.coroutines.flow.MutableStateFlow(emptyList()) }).collectAsStateWithLifecycle()
+    val rev by c.library.changes.collectAsStateWithLifecycle()
+    val onlyHere = remember(rev) { c.library.all().filterNot(c.phone::waits).map { it.doc.id } }
+    var sending by remember { mutableStateOf<List<String>?>(null) }
+    val confirm = rememberConfirmation()
+    sending?.let { SendToServerDialog(it, onDismiss = { sending = null }) }
     Column(Modifier.fillMaxSize()) {
         TopAppBar(title = { Text("Uploads") }, navigationIcon = { BackButton(onBack) }, actions = {
-            if (items.any { !it.active }) TextButton({ c.uploads.clearFinished() }) { Text("Clear finished") }
+            if (items.any { it.status == "done" }) TextButton({ c.uploads.clearFinished() }) { Text("Clear finished") }
         })
-        if (items.isEmpty()) EmptyState(Icons.Outlined.CloudUpload, "Nothing uploading", "Scans and shared files are sent from here. They keep going if the connection drops.")
+        if (items.isEmpty() && changes.isEmpty() && onlyHere.isEmpty()) EmptyState(Icons.Outlined.CloudUpload, "Nothing uploading", "Scans and shared files are sent from here. They keep going if the connection drops.")
         else LazyColumn(Modifier.fillMaxSize()) {
+            if (onlyHere.isNotEmpty()) item(key = "only-here") {
+                Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp).background(MaterialTheme.colorScheme.surfaceContainerHigh, androidx.compose.foundation.shape.RoundedCornerShape(12.dp)).padding(start = 14.dp, top = 6.dp, bottom = 6.dp, end = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Outlined.PhoneAndroid, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Spacer(Modifier.width(12.dp))
+                    Text("${plural(onlyHere.size, "document")} only on this phone", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                    TextButton({ sending = onlyHere }) { Text("Upload") }
+                }
+            }
+            items(changes, key = { "change-${it.id}" }) { ch ->
+                ChangeRow(ch, onOpen = { onOpen(ch.docId) }, onMine = { c.phone.keepMine(ch.id); c.uploads.schedule(now = true) }, onDrop = {
+                    confirm.ask("Give up this change?", "“${ch.title}” stays as it is on the server.", "Give up the change", true) { c.phone.dropChange(ch.id); c.uploads.schedule(now = true) }
+                })
+                HorizontalDivider()
+            }
             items(items.reversed(), key = { it.id }) { u ->
                 Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -146,10 +236,10 @@ fun UploadsScreen(onBack: () -> Unit, onOpen: (String) -> Unit) {
                             Text(u.title ?: u.name, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyLarge)
                             Text(
                                 when (u.status) {
-                                    "done" -> "Uploaded · reading the text…"
-                                    "queued" -> if (u.ocr == "pending") "Reading the text on this phone…" else u.error ?: "Waiting · ${formatBytes(u.size)}"
+                                    "done" -> if (c.session.serverReadsText) "Uploaded · reading the text…" else "Uploaded"
+                                    "queued" -> if (c.library.get(u.localId)?.ocr == "pending") "Reading the text on this phone…" else u.error ?: "Waiting · ${formatBytes(u.size)}"
                                     "uploading" -> "${(u.progress * 100).toInt()}% of ${formatBytes(u.size)}"
-                                    "duplicate" -> "You already have this: ${u.duplicateTitle ?: "a copy"}"
+                                    "duplicate" -> "Already ${if (u.duplicateInTrash) "in the server's Trash" else "on the server"}: ${u.duplicateTitle ?: "a copy"}"
                                     else -> u.error ?: "Failed"
                                 },
                                 style = MaterialTheme.typography.bodySmall, color = if (u.status == "error") MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2,
@@ -159,11 +249,17 @@ fun UploadsScreen(onBack: () -> Unit, onOpen: (String) -> Unit) {
                             "error" -> IconButton({ c.uploads.retry(u.id) }) { Icon(Icons.Outlined.Refresh, "Try again") }
                             "done" -> TextButton({ u.docId?.let(onOpen) }) { Text("Open") }
                         }
-                        if (u.status != "done") IconButton({ c.uploads.remove(u.id) }) { Icon(Icons.Outlined.DeleteOutline, "Remove") }
+                        // Stopping an upload never deletes the only copy.
+                        if (u.status != "done") IconButton({
+                            confirm.ask("Don't upload “${u.title ?: u.name}”?", "It stays on this phone, in Documents. You can upload it later.", "Keep on this phone") { c.uploads.keepHere(u.id) }
+                        }) { Icon(Icons.Outlined.Close, "Don't upload") }
                     }
                     if (u.status == "uploading") LinearProgressIndicator(progress = { u.progress }, Modifier.fillMaxWidth().padding(top = 8.dp))
-                    if (u.status == "duplicate") Row(Modifier.padding(top = 6.dp, start = 36.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        u.duplicateOfId?.let { id -> OutlinedButton({ onOpen(id) }) { Text("Open existing") } }
+                    if (u.status == "duplicate") FlowRow(Modifier.padding(top = 6.dp, start = 36.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (u.duplicateOfId != null && !u.duplicateInTrash) FilledTonalButton({
+                            confirm.ask("Use the document on the server?", "It gets this one's tags and notes, and any details it doesn't have yet. This copy is then removed from the phone.", "Use it") { c.uploads.useExisting(u.id) }
+                        }) { Text("Use that one") }
+                        u.duplicateOfId?.let { id -> TextButton({ onOpen(id) }) { Text("Open it") } }
                         TextButton({ c.uploads.retry(u.id, allowDuplicate = true) }) { Text("Upload anyway") }
                     }
                 }

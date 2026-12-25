@@ -247,8 +247,8 @@ export function BulkBar({ items, total, query, trash, collection }: BulkBarProps
                 </DropdownMenuItem>
               </DropdownMenuContent>
             </DropdownMenu>
-            <Button size="sm" variant="danger-ghost" loading={busy} onClick={() => run("trash", undefined, `Moved ${n} to Trash`)}>
-              <Trash2 /> <span className="hidden sm:inline">Delete</span>
+            <Button size="sm" variant="danger-ghost" loading={busy} aria-label="Move to Trash" onClick={() => run("trash", undefined, `Moved ${n} to Trash`)}>
+              <Trash2 /> <span className="hidden sm:inline">Move to Trash</span>
             </Button>
           </>
         )}

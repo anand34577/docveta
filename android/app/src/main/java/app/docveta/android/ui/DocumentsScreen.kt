@@ -1,5 +1,7 @@
 package app.docveta.android.ui
 
+import kotlinx.coroutines.flow.drop
+import androidx.compose.material.icons.outlined.Refresh
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -200,6 +202,11 @@ class DocsViewModel(private val c: AppContainer, initial: DocQuery) : ViewModel(
             search.debounce(300).distinctUntilChanged().collect { if (it != loadedQ) reload() }
         }
         reload()
+        // Something on the phone changed, or the server is back: look again, keeping what is loaded.
+        @OptIn(FlowPreview::class)
+        viewModelScope.launch {
+            kotlinx.coroutines.flow.combine(c.library.changes, c.phone.refresh) { a, b -> a to b }.drop(1).debounce(500).collect { reload(keep = true) }
+        }
     }
 
     /** Called on every keystroke; the list reloads once typing pauses. */
@@ -224,7 +231,10 @@ class DocsViewModel(private val c: AppContainer, initial: DocQuery) : ViewModel(
         reload()
     }
 
-    fun reload(pull: Boolean = false) {
+    /** [keep]: load as much again as is on screen, so that the list doesn't jump. */
+    fun reload(pull: Boolean = false, keep: Boolean = false) {
+        if (keep && items.size > 200) return
+        val limit = if (keep) items.size.coerceIn(40, 200) else 40
         job?.cancel()
         moreJob?.cancel() // a next page of the old query must not land in the new list
         loadingMore = false
@@ -235,7 +245,7 @@ class DocsViewModel(private val c: AppContainer, initial: DocQuery) : ViewModel(
         if (pull) refreshing = true else if (items.isEmpty()) loading = true else searching = true
         job = viewModelScope.launch {
             try {
-                val r = c.repo.documents(q)
+                val r = c.repo.documents(q, limit = limit)
                 if (id != request) return@launch
                 items = r.items
                 total = r.total
@@ -387,6 +397,7 @@ fun DocumentRow(doc: Document, spaces: List<Space>, dateFormat: String, thumb: (
             Spacer(Modifier.height(4.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                 StatusPill(doc)
+                PhonePill(doc)
                 if (doc.suggestionCount > 0) Pill("${doc.suggestionCount}", MaterialTheme.colorScheme.primaryContainer, MaterialTheme.colorScheme.onPrimaryContainer, icon = Icons.Outlined.AutoAwesome)
                 doc.tags.take(2).forEach { TagChip(it) }
                 if (doc.tags.size > 2) Text("+${doc.tags.size - 2}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -428,7 +439,7 @@ fun DocumentsScreen(spaceFilter: String? = null, onOpen: (String) -> Unit, onSca
             }
         },
         chipsEnd = {
-            if (vm.query.q.isNotBlank() || vm.query.filterCount > 0) item(key = "save") {
+            if (!c.session.localOnly && (vm.query.q.isNotBlank() || vm.query.filterCount > 0)) item(key = "save") {
                 FilterChip(false, { saving = true }, label = { Text("Save view") }, leadingIcon = { Icon(Icons.Outlined.BookmarkAdd, null, Modifier.size(16.dp)) })
             }
         },
@@ -635,7 +646,7 @@ private fun DocumentBrowser(
                 if (ai.embeddings && vm.query.q.isNotBlank()) item(key = "meaning") {
                     FilterChip(vm.query.semantic, { vm.setQuery(vm.query.copy(semantic = !vm.query.semantic)) }, label = { Text("By meaning") }, leadingIcon = { Icon(Icons.Outlined.AutoAwesome, null, Modifier.size(16.dp)) })
                 }
-                item(key = "attention") {
+                if (!session.localOnly) item(key = "attention") {
                     FilterChip(vm.query.status == "failed,needs_password", { vm.setQuery(vm.query.copy(status = if (vm.query.status == "failed,needs_password") null else "failed,needs_password")) }, label = { Text("Needs attention") }, leadingIcon = { Icon(Icons.Outlined.Warning, null, Modifier.size(16.dp)) })
                 }
                 chipsEnd()
@@ -664,10 +675,10 @@ private fun DocumentBrowser(
             ) {
                 if (vm.query.filterCount > 0) OutlinedButton({ vm.setQuery(vm.query.clearedFilters()) }) { Text("Remove filters") }
             }
-            else EmptyState(Icons.Outlined.Inbox, "No documents yet", "Scan a paper document or upload a file to get started.") {
+            else EmptyState(Icons.Outlined.Inbox, "No documents yet", if (session.localOnly) "Scan a paper document or add a file. Everything stays on this phone." else "Scan a paper document or upload a file to get started.") {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(onScan) { Text("Scan a document") }
-                    OutlinedButton(pickFiles) { Text("Upload files") }
+                    OutlinedButton(pickFiles) { Text(if (session.localOnly) "Add files" else "Upload files") }
                 }
             }
         }, header = {
@@ -734,6 +745,8 @@ private fun SelectionBar(vm: DocsViewModel, trash: Boolean = false, collection: 
     var menu by remember { mutableStateOf(false) }
     val n = vm.selected.size
     val docs = vm.items.filter { it.id in vm.selected }
+    // What only the server can do isn't offered for documents that are still on this phone.
+    val onServer = vm.selected.none { it.startsWith(app.docveta.android.data.LOCAL) }
     TopAppBar(
         title = { Text("$n selected") },
         navigationIcon = { IconButton({ vm.selected = emptyList() }) { Icon(Icons.Outlined.Close, "Clear selection") } },
@@ -760,7 +773,7 @@ private fun SelectionBar(vm: DocsViewModel, trash: Boolean = false, collection: 
                     IconButton({ menu = true }) { Icon(Icons.Outlined.MoreVert, "More") }
                     DropdownMenu(menu, { menu = false }) {
                         DropdownMenuItem(text = { Text("Edit details") }, leadingIcon = { Icon(Icons.Outlined.Edit, null) }, onClick = { menu = false; dialog = "details" })
-                        DropdownMenuItem(text = { Text("Add to a collection") }, leadingIcon = { Icon(Icons.Outlined.CollectionsBookmark, null) }, onClick = { menu = false; dialog = "collect" })
+                        if (onServer) DropdownMenuItem(text = { Text("Add to a collection") }, leadingIcon = { Icon(Icons.Outlined.CollectionsBookmark, null) }, onClick = { menu = false; dialog = "collect" })
                         if (collection?.canEdit == true) DropdownMenuItem(text = { Text("Remove from ${collection.name}") }, leadingIcon = { Icon(Icons.Outlined.RemoveCircleOutline, null) }, onClick = {
                             menu = false
                             val ids = vm.selected
@@ -772,20 +785,20 @@ private fun SelectionBar(vm: DocsViewModel, trash: Boolean = false, collection: 
                                 toast(ctx, "Took ${plural(n, "document")} out of ${collection.name}")
                             }
                         })
-                        DropdownMenuItem(text = { Text("Move to another space") }, leadingIcon = { Icon(Icons.AutoMirrored.Outlined.DriveFileMove, null) }, onClick = { menu = false; dialog = "move" })
-                        if (n > 1 && docs.size == n && docs.all { it.isPdf || it.isImage }) DropdownMenuItem(text = { Text("Merge into one PDF") }, leadingIcon = { Icon(Icons.AutoMirrored.Outlined.CallMerge, null) }, onClick = { menu = false; dialog = "merge" })
+                        if (onServer) DropdownMenuItem(text = { Text("Move to another space") }, leadingIcon = { Icon(Icons.AutoMirrored.Outlined.DriveFileMove, null) }, onClick = { menu = false; dialog = "move" })
+                        if (onServer && n > 1 && docs.size == n && docs.all { it.isPdf || it.isImage }) DropdownMenuItem(text = { Text("Merge into one PDF") }, leadingIcon = { Icon(Icons.AutoMirrored.Outlined.CallMerge, null) }, onClick = { menu = false; dialog = "merge" })
                         DropdownMenuItem(text = { Text("Share the files") }, leadingIcon = { Icon(Icons.Outlined.Share, null) }, onClick = {
                             menu = false
                             run.run { shareFiles(ctx, docs.map { d -> c.repo.originalFile(d) to d.mimeType }) }
                         })
-                        if (n > 1) DropdownMenuItem(text = { Text("Share as one ZIP file") }, leadingIcon = { Icon(Icons.Outlined.FolderZip, null) }, onClick = {
+                        if (onServer && n > 1) DropdownMenuItem(text = { Text("Share as one ZIP file") }, leadingIcon = { Icon(Icons.Outlined.FolderZip, null) }, onClick = {
                             menu = false
                             val ids = vm.selected
                             if (ids.size > 500) toast(ctx, "Choose up to 500 documents for one ZIP")
                             else { toast(ctx, "Preparing the ZIP…"); run.run { shareFile(ctx, c.repo.zip(ids), "application/zip") } }
                         })
-                        DropdownMenuItem(text = { Text("Process again") }, onClick = { menu = false; run.run { toast(ctx, vm.bulk("reprocess").describe("Processing again")) } })
-                        if (LocalAi.current.value.chat) DropdownMenuItem(text = { Text("Suggest tags & type with AI") }, onClick = { menu = false; run.run { toast(ctx, vm.bulk("suggest").describe("Asked AI for suggestions")) } })
+                        DropdownMenuItem(text = { Text(if (onServer) "Process again" else "Read the text again") }, leadingIcon = { Icon(Icons.Outlined.Refresh, null) }, onClick = { menu = false; run.run { toast(ctx, vm.bulk("reprocess").describe(if (onServer) "Processing again" else "Reading the text again")) } })
+                        if (onServer && LocalAi.current.value.chat) DropdownMenuItem(text = { Text("Suggest tags & type with AI") }, onClick = { menu = false; run.run { toast(ctx, vm.bulk("suggest").describe("Asked AI for suggestions")) } })
                     }
                 }
             }
@@ -974,7 +987,7 @@ fun SearchBar(text: String, onChange: (String) -> Unit, hint: String, onSearch: 
     }
 }
 
-/** Warns that scans won't be read until a text-reading worker is connected. */
+/** Warns that scans won't be read until the server can read text. */
 /** Expiry and renewal dates coming up (dates set to remind): the next few, tap to open. */
 @Composable
 fun ComingUp(onOpen: (String) -> Unit, dateFormat: String) {
@@ -1045,7 +1058,7 @@ fun StatsBanner() {
         Spacer(Modifier.width(10.dp))
         val phone = LocalContainer.current.session.phoneOcr != "off" && app.docveta.android.scan.PhoneOcr.supported(androidx.compose.ui.platform.LocalContext.current)
         Text(
-            "No text-reading worker is connected. Scans and photos wait until one is; PDFs with real text are searchable already." +
+            "Scans and photos can't be searched yet: nothing is set up on the server to read their text. Most PDFs work already." +
                 if (phone) " Scans from this phone are read here." else "",
             style = MaterialTheme.typography.bodySmall,
         )
@@ -1128,7 +1141,7 @@ fun InboxScreen(onOpen: (String) -> Unit, onScan: () -> Unit) {
             }
             StatsBanner()
             DocumentList(vm, me.spaces, me.dateFormat, rememberLazyListState(), onOpen, selectable = true, empty = {
-                EmptyState(Icons.Outlined.DoneAll, "Inbox zero", "New documents appear here so you can check what Docveta filled in.") { Button(onScan) { Text("Scan a document") } }
+                EmptyState(Icons.Outlined.DoneAll, "Inbox zero", if (container.session.localOnly) "New documents wait here until you have named and filed them." else "New documents appear here so you can check what Docveta filled in.") { Button(onScan) { Text("Scan a document") } }
             }, rowContent = { d, row ->
                 val state = rememberSwipeToDismissBoxState(confirmValueChange = { it == SwipeToDismissBoxValue.StartToEnd })
                 LaunchedEffect(state.currentValue) {
@@ -1170,7 +1183,7 @@ fun TrashScreen(onBack: () -> Unit, onOpen: (String) -> Unit) {
             if (vm.items.isNotEmpty()) IconButton({ confirm = true }) { Icon(Icons.Outlined.DeleteForever, "Empty Trash") }
         })
         val days = LocalStats.current?.trashRetentionDays ?: 30
-        Text("Documents here are deleted for good after $days days. Open one to restore it, or hold to select several.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
+        Text((if (days > 0) "Documents here are deleted for good after $days days." else "Documents stay here until you delete them for good.") + " Open one to restore it, or hold to select several.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
         DocumentList(vm, me.spaces, me.dateFormat, rememberLazyListState(), onOpen, selectable = true, empty = { EmptyState(Icons.Outlined.DeleteForever, "Trash is empty") })
     }
     if (confirm) ConfirmDialog("Empty the Trash?", "These documents will be deleted forever. This can't be undone.", "Delete forever", destructive = true, onDismiss = { confirm = false }) { run.run("Trash emptied") { vm.emptyTrash() } }

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 )
 
 type Kind int
@@ -102,7 +103,7 @@ func Conflict(code, msg string) *Error {
 }
 
 func Invalid(field, msg string) *Error {
-	return &Error{Kind: KindValidation, Code: "validation_failed", Msg: "Some fields are invalid",
+	return &Error{Kind: KindValidation, Code: "validation_failed", Msg: msg,
 		Fields: []FieldError{{Field: field, Message: msg}}}
 }
 
@@ -129,7 +130,12 @@ func (v *Validation) Err() error {
 	if len(v.fields) == 0 {
 		return nil
 	}
-	return &Error{Kind: KindValidation, Code: "validation_failed", Msg: "Some fields are invalid", Fields: v.fields}
+	// The message people see says what to correct, not only that something is wrong.
+	msgs := make([]string, len(v.fields))
+	for i, f := range v.fields {
+		msgs[i] = f.Message
+	}
+	return &Error{Kind: KindValidation, Code: "validation_failed", Msg: strings.Join(msgs, ". "), Fields: v.fields}
 }
 
 // As extracts an *Error from err.

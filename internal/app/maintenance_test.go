@@ -98,6 +98,20 @@ func TestBlobGCRemovesOnlyUnused(t *testing.T) {
 	if err := (&MaintenanceWorker{A: a}).gcBlobs(ctx); err != nil {
 		t.Fatal(err)
 	}
+	// However old the file: the week counts from when nothing points to it any more, so a
+	// database backup made before that still finds its files.
+	if ok, _ := a.Store.Exists(ctx, orphan); !ok {
+		t.Fatal("a file was removed as soon as nothing pointed to it")
+	}
+	if _, err := a.Pool.Exec(ctx, `UPDATE orphan_blobs SET since = since - interval '8 days'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Settings.Set(ctx, "maintenance.blob_gc_at", time.Time{}, uuid.Nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := (&MaintenanceWorker{A: a}).gcBlobs(ctx); err != nil {
+		t.Fatal(err)
+	}
 	if ok, _ := a.Store.Exists(ctx, orphan); ok {
 		t.Error("an old file nothing points to was kept")
 	}

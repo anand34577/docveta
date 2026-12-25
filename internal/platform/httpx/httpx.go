@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -18,6 +19,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/anand34577/docveta/internal/apperr"
+	"github.com/anand34577/docveta/internal/platform/db"
 )
 
 // JSON writes v as JSON with the given status.
@@ -55,6 +57,10 @@ func Error(w http.ResponseWriter, r *http.Request, err error) {
 			return // client went away
 		}
 		ae = apperr.Internal(err)
+		if db.IsBadData(err) {
+			Logger(r.Context()).Warn("value refused by the database", "err", err, "path", r.URL.Path)
+			ae = &apperr.Error{Kind: apperr.KindValidation, Code: "validation_failed", Msg: "Something you entered contains characters or numbers that can't be stored"}
+		}
 	}
 	status := ae.Status()
 	if status >= 500 {
@@ -82,7 +88,7 @@ func Decode(r *http.Request, v any) error {
 		var typ *json.UnmarshalTypeError
 		switch {
 		case errors.As(err, &typ):
-			return apperr.Invalid(typ.Field, "has the wrong type")
+			return apperr.Invalid(typ.Field, fmt.Sprintf("%q has the wrong type", typ.Field))
 		case errors.As(err, &syn), errors.Is(err, io.ErrUnexpectedEOF):
 			return &apperr.Error{Kind: apperr.KindValidation, Code: "bad_json", Msg: "Request body is not valid JSON"}
 		case errors.Is(err, io.EOF):

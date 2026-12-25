@@ -113,7 +113,14 @@ data class Document(
     @SerialName("physical_location") val physicalLocation: String = "",
     val owner: Ref? = null,
     @SerialName("updated_at") val updatedAt: String = "",
+    /**
+     * What the phone still has to tell the server, never sent by it: "waiting" (to be uploaded),
+     * "only" (kept on this phone), "changed" (changes to send), "problem" (a change it didn't take).
+     */
+    val onPhone: String = "",
 ) {
+    /** The file is on this phone and not on a server (yet). */
+    val isLocal get() = id.startsWith(LOCAL)
     val isPdf get() = mimeType == "application/pdf"
     val isImage get() = mimeType.startsWith("image/")
     /** Pages can be turned, reordered and removed (PDFs), or a picture turned (JPEG/PNG). */

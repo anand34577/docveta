@@ -26,6 +26,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -66,24 +67,30 @@ class MainActivity : FragmentActivity() {
         // unless the person allows it; without this a server at home can't be reached.
         if (Build.VERSION.SDK_INT >= 37 && checkSelfPermission(LOCAL_NETWORK) != PackageManager.PERMISSION_GRANTED) askLocalNetwork.launch(LOCAL_NETWORK)
         val recentlyUnlocked = unlocked && (leftAt == 0L || System.currentTimeMillis() - leftAt <= LOCK_AFTER_MS)
-        locked = container.session.appLock && container.session.signedIn && !recentlyUnlocked
+        locked = container.session.appLock && container.session.inUse && !recentlyUnlocked
         if (!locked) unlocked = true
         // The intent that started the app is handed over again when the activity is recreated
         // (dark mode switching on, say) or reopened from recent apps: files shared once were
         // offered for upload a second time. Only a fresh start reads it; files still waiting
         // for a space are kept across the restart instead.
         if (savedInstanceState == null && (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) == 0) handle(intent)
-        else savedUris(savedInstanceState)?.let { if (container.session.signedIn) shared.uris = it }
+        else savedUris(savedInstanceState)?.let { shared.uris = it }
         setContent {
             val mode by container.theme
             DocvetaTheme(dark = when (mode) { "dark" -> true; "light" -> false; else -> androidx.compose.foundation.isSystemInDarkTheme() }) {
                 CompositionLocalProvider(LocalContainer provides container) {
-                    var signedIn by remember { mutableStateOf(container.session.signedIn) }
+                    var inUse by remember { mutableStateOf(container.session.inUse) }
+                    // Connecting a server while already using the app without one: Back returns to the documents.
+                    var connecting by rememberSaveable { mutableStateOf(false) }
                     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
                         when {
-                            !signedIn -> AuthScreen(sso, onSignedIn = { signedIn = true; container.uploads.schedule() })
                             locked -> LockScreen(onUnlock = ::promptUnlock)
-                            else -> MainShell(shared, onSignedOut = { container.session.signOut(); signedIn = false })
+                            !inUse || connecting -> AuthScreen(
+                                sso, onSignedIn = { connecting = false; inUse = true; container.askToSend = true; container.uploads.schedule() },
+                                onWithoutServer = { container.session.localOnly = true; inUse = true },
+                                onBack = if (inUse) ({ connecting = false }) else null,
+                            )
+                            else -> MainShell(shared, onSignedOut = { container.session.signOut(); inUse = container.session.inUse }, onConnect = { connecting = true })
                         }
                     }
                 }
@@ -121,7 +128,7 @@ class MainActivity : FragmentActivity() {
     override fun onStart() {
         super.onStart()
         // Coming back after a while: ask again if the person turned on the lock.
-        if (container.session.appLock && container.session.signedIn && leftAt != 0L && System.currentTimeMillis() - leftAt > LOCK_AFTER_MS) {
+        if (container.session.appLock && container.session.inUse && leftAt != 0L && System.currentTimeMillis() - leftAt > LOCK_AFTER_MS) {
             locked = true
             unlocked = false
             promptUnlock()
@@ -134,6 +141,8 @@ class MainActivity : FragmentActivity() {
         // Back from single sign-on in the browser: docveta://sso?code=… (or ?error=…).
         val data = i.data
         if (i.action == Intent.ACTION_VIEW && data?.scheme == "docveta" && data.host == "sso") {
+            // Any site or app can open that address: only listen while a sign-in is under way.
+            if (container.session.pendingSsoVerifier == null) return
             sso.code = data.getQueryParameter("code")
             sso.error = data.getQueryParameter("error")
             return
@@ -143,7 +152,7 @@ class MainActivity : FragmentActivity() {
             Intent.ACTION_SEND_MULTIPLE -> streamsOf(i)
             else -> emptyList()
         }
-        if (uris.isNotEmpty() && container.session.signedIn) shared.uris = uris
+        if (uris.isNotEmpty()) shared.uris = uris // offered once the app is open, also right after signing in
     }
 
     @Suppress("DEPRECATION")

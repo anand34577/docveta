@@ -65,6 +65,11 @@ func (s *Service) CreateToken(ctx context.Context, p *auth.Principal, in NewToke
 	if err := v.Err(); err != nil {
 		return nil, "", err
 	}
+	// The Android app manages the account too. Versions that don't know the permission yet ask
+	// for everything else under this name; without it, their Settings would stop working.
+	if strings.HasPrefix(in.Name, "Docveta Android (") && slices.Contains(in.Scopes, auth.ScopeWrite) && !slices.Contains(in.Scopes, auth.ScopeAccount) {
+		in.Scopes = append(in.Scopes, auth.ScopeAccount)
+	}
 	token, display := crypto.NewToken(tokenPrefix)
 	t := &APIToken{ID: uuid.Must(uuid.NewV7()), Name: in.Name, Prefix: display, Scopes: in.Scopes, ExpiresAt: exp, CreatedAt: time.Now()}
 	if _, err := s.pool.Exec(ctx, `INSERT INTO api_tokens (id, user_id, name, token_prefix, token_hash, scopes, expires_at)

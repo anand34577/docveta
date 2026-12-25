@@ -72,7 +72,8 @@ fun ReviewScreen(session: ScanSession, onAddMore: () -> Unit, onEdit: (String) -
     val me = LocalMe.current
     val writable = me.spaces.filter { it.canWrite }
     LaunchedEffect(Unit) {
-        if (session.spaceId == null) session.spaceId = (writable.firstOrNull { it.id == me.spaces.firstOrNull { s -> s.id == session.spaceId }?.id } ?: writable.firstOrNull { it.isPersonal } ?: writable.firstOrNull())?.id
+        // None chosen yet, or one from before this account was connected.
+        if (writable.none { it.id == session.spaceId }) session.spaceId = (writable.firstOrNull { it.isPersonal } ?: writable.firstOrNull())?.id
     }
     var spaceMenu by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxSize().imePadding()) {
@@ -155,11 +156,12 @@ fun ReviewScreen(session: ScanSession, onAddMore: () -> Unit, onEdit: (String) -
                     val docs = session.docs
                     val pictures = if (session.asPdf) 0 else docs.filter { it.size > 1 }.sumOf { it.size }
                     val pdfs = docs.count { session.asPdf || it.size == 1 }
+                    val verb = if (writable.any { it.id == app.docveta.android.data.PHONE_SPACE }) "Save" else "Upload"
                     Text(when {
-                        pictures > 0 && pdfs == 0 -> "Upload $pictures pictures"
-                        pictures > 0 -> "Upload ${pictures + pdfs} files"
-                        pdfs > 1 -> "Upload $pdfs PDFs"
-                        else -> "Upload as PDF"
+                        pictures > 0 && pdfs == 0 -> "$verb $pictures pictures"
+                        pictures > 0 -> "$verb ${pictures + pdfs} files"
+                        pdfs > 1 -> "$verb $pdfs PDFs"
+                        else -> "$verb as PDF"
                     })
                 }
             }
