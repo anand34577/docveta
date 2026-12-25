@@ -18,7 +18,7 @@ test-go:
 	go test ./...
 
 test-web:
-	cd web && npx tsc -b
+	cd web && npx tsc -b && npm test
 
 test-workers:
 	cd workers/sdk-python && python -m unittest discover -s tests

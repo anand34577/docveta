@@ -5,6 +5,39 @@ All notable changes to Docveta. The format follows
 
 ## [Unreleased]
 
+### Security
+- API tokens can do only what their permissions say. An upload-only or read-only token could also read
+  document titles and people's email addresses, rename its owner, sign them out and remove their other
+  tokens. Changing the account now takes the new permission **Change your account**; the Android app has
+  it. **Scripts** that list spaces, tags or people need *Read documents*.
+- Two-step sign-in is no longer skipped when the database fails at that very moment.
+- The sign-in page shows only Docveta's own messages, never text from the address.
+
+### Fixed
+- Many edits or notes at the same moment (about 40 on a 12-core computer) froze the whole server.
+- Unused files are kept for a week from when their last document was deleted, not from when they were
+  stored, so a database backup always finds its files, as the backup guide promises.
+- Two quick edits to a document (web and Android): the second was refused as if someone else had
+  changed it. A real change by someone else now only gets in the way when it is to the same detail.
+- Scheduled workflows reach every matching document, not only the newest 500.
+- The same file uploaded several times at once becomes one document.
+- **Assign next number** no longer fails for everyone after somebody types in the highest possible number.
+- Text files saved as UTF-16 or Windows-1252 (Notepad, bank exports) are accepted, searched and shown.
+- A document whose processing fails for good says so instead of showing "processing" for ever.
+- Messages say what to correct instead of "Some fields are invalid". Impossible dates and characters are
+  refused with a message rather than a server error, and no longer break the page.
+- A shared link to a text file shows the text.
+
+### Changed
+- The Inbox, its count and "New" are about the documents you can review; people who only view a space
+  no longer have an Inbox they can't empty.
+- The audit log records documents deleted for ever, by a person or from the Trash after its time, and
+  describes every entry in plain words.
+- Web: grey text and warnings are darker (lighter in dark mode), so they are readable for more people.
+- Web: the notice about scans is one line, in plain words, and only where documents are listed.
+- Web: the sidebar shows where you are throughout Settings and Administration, and files without a
+  picture say what they are (CSV, TXT).
+
 ## [0.19.0] - 2026-12-24
 
 ### Security
