@@ -3,6 +3,7 @@ import { Link, useParams } from "@tanstack/react-router";
 import { keepPreviousData, useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Activity, Bell, Brain, Cpu, Database, FileStack, FolderSync, KeyRound, Mail, Plus, RotateCw, ScrollText, Server, ShieldOff, Trash2, Users } from "lucide-react";
 import { toast } from "sonner";
+import { auditDetails, auditLabel } from "@/lib/audit";
 import { api, ApiError, errorMessage } from "@/lib/api";
 import type { AuditEntry, OIDCConfig, ProcessingSettings, QueueStats, ServerSettings, SMTPConfig, SystemInfo, TaskView, User, Worker } from "@/lib/types";
 import { cn, copyText, formatBytes, formatCount, formatDateTime, timeAgo } from "@/lib/utils";
@@ -275,7 +276,7 @@ function ProcessingAdmin() {
 
       <SettingsCard
         title="Processing workers"
-        description="Workers read text from scans (OCR). Run one on your Rockchip NPU board (RK3588/RK3576/RK3566) or any computer; it connects to Docveta with a token."
+        description="A worker is a small program that reads the text in scans and photos (OCR). Run it on any computer, or on a Rockchip board (RK3588, RK3576, RK3566) to use its NPU."
         actions={
           <Button size="sm" variant="primary" onClick={() => setNewWorker(true)}>
             <Plus /> Add worker
@@ -303,34 +304,36 @@ function ProcessingAdmin() {
                       {w.host && ` · ${w.host}`} · {w.active_tasks} active · {w.done_24h} done / {w.failed_24h} failed today
                     </div>
                   </div>
-                  <Button size="sm" variant="ghost" onClick={() => action(() => api.patch(`/admin/workers/${w.id}`, { enabled: !w.enabled }))}>
-                    {w.enabled ? "Disable" : "Enable"}
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    onClick={async () => {
-                      if (!(await confirm({ title: `New token for ${w.name}?`, body: "The old token stops working immediately.", confirmLabel: "Rotate token" }))) return;
-                      try {
-                        const r = await api.post<{ token: string }>(`/admin/workers/${w.id}/rotate-token`);
-                        setToken({ name: w.name, token: r.token });
-                      } catch (e) {
-                        toast.error(errorMessage(e));
-                      }
-                    }}
-                  >
-                    New token
-                  </Button>
-                  <Button
-                    size="icon-sm"
-                    variant="ghost"
-                    aria-label={`Remove ${w.name}`}
-                    onClick={async () => {
-                      if (await confirm({ title: `Remove ${w.name}?`, confirmLabel: "Remove", destructive: true })) void action(() => api.del(`/admin/workers/${w.id}`));
-                    }}
-                  >
-                    <Trash2 />
-                  </Button>
+                  <div className="-ml-2 flex w-full items-center gap-1 sm:ml-0 sm:w-auto">
+                    <Button size="sm" variant="ghost" onClick={() => action(() => api.patch(`/admin/workers/${w.id}`, { enabled: !w.enabled }))}>
+                      {w.enabled ? "Disable" : "Enable"}
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      onClick={async () => {
+                        if (!(await confirm({ title: `New token for ${w.name}?`, body: "The old token stops working immediately.", confirmLabel: "Make a new token" }))) return;
+                        try {
+                          const r = await api.post<{ token: string }>(`/admin/workers/${w.id}/rotate-token`);
+                          setToken({ name: w.name, token: r.token });
+                        } catch (e) {
+                          toast.error(errorMessage(e));
+                        }
+                      }}
+                    >
+                      New token
+                    </Button>
+                    <Button
+                      size="icon-sm"
+                      variant="ghost"
+                      aria-label={`Remove ${w.name}`}
+                      onClick={async () => {
+                        if (await confirm({ title: `Remove ${w.name}?`, confirmLabel: "Remove", destructive: true })) void action(() => api.del(`/admin/workers/${w.id}`));
+                      }}
+                    >
+                      <Trash2 />
+                    </Button>
+                  </div>
                 </div>
                 {w.capabilities.length > 0 && (
                   <div className="ml-5 mt-2 flex flex-wrap gap-1.5">
@@ -856,9 +859,9 @@ function AuditAdmin() {
   return (
     <SettingsCard
       title="Audit log"
-      description="Sign-ins, account and security changes, and admin actions."
+      description="Sign-ins, security and admin changes, shared links, and documents deleted forever."
       actions={
-        <Select value={action} onChange={(e) => setAction(e.target.value)} className="h-8 w-auto text-[13px]">
+        <Select value={action} onChange={(e) => setAction(e.target.value)} className="h-8 w-auto text-[13px]" aria-label="Show">
           <option value="">All</option>
           <option value="auth.">Sign-ins</option>
           <option value="user.">Users</option>
@@ -866,6 +869,8 @@ function AuditAdmin() {
           <option value="worker.">Workers</option>
           <option value="settings.">Settings</option>
           <option value="space.">Spaces</option>
+          <option value="document.">Deleted documents</option>
+          <option value="share.">Shared links</option>
         </Select>
       }
     >
@@ -880,10 +885,10 @@ function AuditAdmin() {
         <ul className="divide-y divide-border">
           {entries.map((e) => (
             <li key={e.id} className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5 py-2.5 text-[13px]">
-              <span className={cn("font-medium", e.action.includes("failed") && "text-danger")}>{e.action}</span>
+              <span className={cn("font-medium", /(login|2fa)_failed/.test(e.action) && "text-danger")} title={e.action}>{auditLabel(e.action)}</span>
               <span className="text-muted">{e.actor_name || actorLabel(e.actor_type, e.ip)}</span>
               {e.details && Object.keys(e.details).length > 0 && (
-                <span className="truncate text-xs text-subtle">{Object.entries(e.details).map(([k, v]) => `${k}: ${typeof v === "object" ? JSON.stringify(v) : v}`).join(" · ")}</span>
+                <span className="truncate text-xs text-subtle">{auditDetails(e.details)}</span>
               )}
               <span className="ml-auto whitespace-nowrap text-xs text-subtle">
                 {[e.ip, formatDateTime(e.at)].filter(Boolean).join(" · ")}

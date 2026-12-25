@@ -9,6 +9,7 @@ import { Field, Input } from "@/components/ui/input";
 import { Spinner } from "@/components/ui/misc";
 import { AuthFrame } from "./setup";
 import { safeRedirect } from "@/lib/redirect";
+import { takeSignInError } from "@/lib/signin-error";
 
 export function LoginPage() {
   const search = useSearch({ from: "/login" });
@@ -18,7 +19,7 @@ export function LoginPage() {
   const qc = useQueryClient();
   const [email, setEmail] = React.useState("");
   const [password, setPassword] = React.useState("");
-  const [error, setError] = React.useState(search.error ?? "");
+  const [error, setError] = React.useState(takeSignInError);
   const [busy, setBusy] = React.useState(false);
   const [challenge, setChallenge] = React.useState<string | null>(null); // set after the password when a second step is needed
   const [code, setCode] = React.useState("");

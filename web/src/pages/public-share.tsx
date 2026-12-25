@@ -10,6 +10,7 @@ import { Button } from "@/components/ui/button";
 import { Field, Input } from "@/components/ui/input";
 import { EmptyState, Spinner, useScrollEdges } from "@/components/ui/misc";
 import { ImageViewer } from "@/components/documents/image-viewer";
+import { TextViewer } from "@/components/documents/text-viewer";
 
 const PdfViewer = React.lazy(() => import("@/components/documents/pdf-viewer"));
 
@@ -65,7 +66,7 @@ export function PublicSharePage() {
               ))}
             </nav>
           )}
-          <main className="min-h-0 min-w-0 flex-1">{doc && <SharedViewer token={token} doc={doc} />}</main>
+          <main className="min-h-0 min-w-0 flex-1">{doc && <SharedViewer token={token} doc={doc} canDownload={!!share.data?.allow_download} />}</main>
         </div>
       )}
     </div>
@@ -110,7 +111,7 @@ function PasswordGate({ token, onUnlocked }: { token: string; onUnlocked: () => 
   );
 }
 
-function SharedViewer({ token, doc }: { token: string; doc: PublicDoc }) {
+function SharedViewer({ token, doc, canDownload }: { token: string; doc: PublicDoc; canDownload: boolean }) {
   const file = (kind: string) => `/api/v1/public/shares/${token}/documents/${doc.id}/file?kind=${kind}`;
   const kind = fileKind(doc.mime_type);
   // A converted copy first (Office → PDF, HEIC → JPEG), then the searchable PDF of a scan, then
@@ -124,10 +125,11 @@ function SharedViewer({ token, doc }: { token: string; doc: PublicDoc }) {
   } else if (kind === "image" && browserImage(doc.mime_type)) {
     view = <ImageViewer src={file("best")} alt={doc.title} />;
   }
+  else if (kind === "text") view = <TextViewer url={file("best")} />;
   if (!view)
     return (
       <EmptyState icon={<FileQuestion />} title="No preview for this file" className="h-full">
-        Use Download to open it on your device.
+        {canDownload ? "Use Download to open it on your device." : "It can't be shown in the browser, and downloads are off for this link. Ask the person who shared it for a copy."}
       </EmptyState>
     );
   return <React.Suspense fallback={<div className="flex h-full items-center justify-center"><Spinner /></div>}>{view}</React.Suspense>;

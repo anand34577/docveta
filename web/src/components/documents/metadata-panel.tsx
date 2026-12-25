@@ -12,6 +12,7 @@ import { prompt } from "@/components/ui/confirm";
 import { DateInput } from "@/components/ui/date-input";
 import { useCurrentUser } from "@/components/app-shell";
 import { api } from "@/lib/api";
+import { saveQueue } from "@/lib/save";
 import { useQueryClient } from "@tanstack/react-query";
 import { keys } from "@/lib/queries";
 import { processingLabel } from "./doc-items";
@@ -44,26 +45,42 @@ export function MetadataPanel({ doc }: { doc: Document }) {
   React.useEffect(() => setTitle(doc.title), [doc.title]);
   React.useEffect(() => setLocation(doc.physical_location), [doc.physical_location]);
 
+  const latest = React.useRef(doc);
+  latest.current = qc.getQueryData<Document>(keys.document(doc.id)) ?? doc;
+  const send = React.useRef(update.mutateAsync);
+  send.current = update.mutateAsync;
+  const [queue] = React.useState(() =>
+    saveQueue({
+      latest: () => qc.getQueryData<Document>(keys.document(doc.id)) ?? latest.current,
+      send: (patch, version) => send.current({ patch, version }),
+      reload: () => api.get<Document>(`/documents/${doc.id}`).then((d) => qc.setQueryData<Document>(keys.document(doc.id), d) ?? d),
+    }),
+  );
+  const pending = React.useRef(0);
   const save = React.useCallback(
     async (patch: DocPatch) => {
+      pending.current++;
       setState("saving");
       try {
-        await update.mutateAsync({ patch, version: doc.version });
+        await queue(patch);
+        if (pending.current > 1) return; // another edit is still on its way
         setState("saved");
         setTimeout(() => setState((s) => (s === "saved" ? "idle" : s)), 1500);
       } catch (e) {
         setState("error");
         if (e instanceof ApiError && e.status === 412) {
-          toast.error("Someone else just changed this document", {
-            description: "We've loaded their changes. Please make your edit again.",
+          toast.error("Someone else changed the same detail just now", {
+            description: "Their version is shown. Make your edit again if yours is right.",
           });
-          qc.invalidateQueries({ queryKey: keys.document(doc.id) });
         } else {
-          toast.error(errorMessage(e));
+          toast.error("Your change wasn't saved", { description: errorMessage(e) });
+          qc.invalidateQueries({ queryKey: keys.document(doc.id) });
         }
+      } finally {
+        pending.current--;
       }
     },
-    [update, doc.version, doc.id, qc],
+    [queue, doc.id, qc],
   );
 
   // Title autosave after a short pause. Leaving the field saves at once and cancels the pending
@@ -124,6 +141,7 @@ export function MetadataPanel({ doc }: { doc: Document }) {
                   <Check className="size-3" /> Saved
                 </span>
               )}
+              {state === "error" && <span className="text-danger">Not saved</span>}
               {state === "idle" && canEdit && "Autosaves"}
             </span>
           </span>

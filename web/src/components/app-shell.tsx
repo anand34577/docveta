@@ -271,7 +271,7 @@ export function useFilePicker() {
 
 const navItem =
   "group flex items-center gap-2.5 rounded-md px-2.5 py-1.5 text-sm text-muted transition-colors hover:bg-surface-2 hover:text-fg " +
-  "data-[status=active]:bg-surface data-[status=active]:font-medium data-[status=active]:text-fg data-[status=active]:shadow-sm [&_svg]:size-[18px] [&_svg]:shrink-0";
+  "data-[status=active]:bg-surface dark:data-[status=active]:bg-surface-3 data-[status=active]:font-medium data-[status=active]:text-fg data-[status=active]:shadow-sm [&_svg]:size-[18px] [&_svg]:shrink-0";
 
 function NavItem({ to, icon, label, count, exact, active, onClick }: { to: string; icon: React.ReactNode; label: string; count?: number; exact?: boolean; active?: boolean; onClick?: () => void }) {
   return (
@@ -279,8 +279,10 @@ function NavItem({ to, icon, label, count, exact, active, onClick }: { to: strin
       to={to}
       onClick={onClick}
       activeOptions={{ exact: exact ?? false, includeSearch: false }}
-      // The router marks the link active by path; `active={false}` overrides that look.
-      className={cn(navItem, active === false && "data-[status=active]:bg-transparent data-[status=active]:font-normal data-[status=active]:text-muted data-[status=active]:shadow-none")}
+      // The router marks the link active by path; `active` overrides that, for sections with
+      // several pages (true) and for links that differ only in their search (false).
+      {...(active && { "data-status": "active" })}
+      className={cn(navItem, active === false && "data-[status=active]:bg-transparent dark:data-[status=active]:bg-transparent data-[status=active]:font-normal data-[status=active]:text-muted data-[status=active]:shadow-none")}
     >
       {icon}
       <span className="flex-1 truncate">{label}</span>
@@ -298,6 +300,7 @@ function NavLinks({ onNavigate }: { onNavigate?: () => void }) {
   const ai = useAIEnabled().data;
   const [newSpace, setNewSpace] = React.useState(false);
   // "All documents" isn't active while a single space is shown: that space's link is.
+  const path = useRouterState({ select: (s) => s.location.pathname });
   const allDocs = useRouterState({ select: (s) => s.location.pathname === "/documents" && !parseDocQuery(s.location.search).space_id?.length });
   return (
     <>
@@ -339,8 +342,8 @@ function NavLinks({ onNavigate }: { onNavigate?: () => void }) {
 
       <div className="mt-5 space-y-0.5 border-t border-border pt-3">
         <NavItem to="/trash" icon={<Trash2 />} label="Trash" onClick={onNavigate} />
-        <NavItem to="/settings/profile" icon={<Settings />} label="Settings" onClick={onNavigate} />
-        {me.is_admin && <NavItem to="/admin/users" icon={<Shield />} label="Administration" onClick={onNavigate} />}
+        <NavItem to="/settings/profile" icon={<Settings />} label="Settings" active={path.startsWith("/settings/")} onClick={onNavigate} />
+        {me.is_admin && <NavItem to="/admin/users" icon={<Shield />} label="Administration" active={path.startsWith("/admin/")} onClick={onNavigate} />}
       </div>
     </>
   );

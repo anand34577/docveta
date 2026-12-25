@@ -1,12 +1,12 @@
 import * as React from "react";
 import { Link } from "@tanstack/react-router";
-import { AlertCircle, ArrowRight, BellRing, Bookmark, CalendarPlus, CloudOff, Files, History, Inbox, Loader2, Settings, Shapes, Tags, Upload, User } from "lucide-react";
+import { AlertCircle, ArrowRight, BellRing, Bookmark, CalendarPlus, CloudOff, Files, History, Inbox, Loader2, ScanText, Settings, Shapes, Tags, Upload, User } from "lucide-react";
 import { errorMessage } from "@/lib/api";
 import { recentDocs } from "@/lib/recent";
 import { nameSearch, useDocumentTypes, useDocuments, useSavedViews, useStats, useTaxonomy, useUpcoming } from "@/lib/queries";
 import { cn, formatBytes, formatCount, formatDocDate, spaceDot, spaceLabel, usePageTitle } from "@/lib/utils";
 import { useCurrentUser, useFilePicker } from "@/components/app-shell";
-import { Thumbnail, StatusBadge } from "@/components/documents/doc-items";
+import { NewBadge, Thumbnail, StatusBadge } from "@/components/documents/doc-items";
 import { Button } from "@/components/ui/button";
 import { Card, EmptyState, Skeleton, TagChip } from "@/components/ui/misc";
 
@@ -52,8 +52,8 @@ export function HomePage() {
       )}
 
       <div className="mt-6 grid grid-cols-2 gap-3 lg:grid-cols-4">
-        <StatCard to="/documents" icon={<Files />} label={s ? `Documents · ${formatBytes(s.bytes)}` : "Documents"} value={s?.total} />
-        <StatCard to="/documents" search={{ status: "processing" }} icon={<Loader2 className={s?.processing ? "animate-spin" : ""} />} label="Processing" value={s?.processing} />
+        <StatCard to="/documents" icon={<Files />} label="Documents" detail={s && formatBytes(s.bytes)} value={s?.total} />
+        <StatCard to="/documents" search={{ status: "processing" }} icon={s?.processing ? <Loader2 className="animate-spin" /> : <ScanText />} label="Processing" value={s?.processing} />
         <StatCard to="/documents" search={{ status: "failed,needs_password" }} icon={<AlertCircle />} label="Need attention" value={s?.failed} tone={s?.failed ? "warning" : undefined} />
         <StatCard to="/documents" search={{ q: "added:7d", sort: "-added" }} icon={<CalendarPlus />} label="Added this week" value={s?.added_this_week} />
       </div>
@@ -100,7 +100,7 @@ export function HomePage() {
                   </Button>
                 }
               >
-                Bills, IDs, certificates, contracts — drop them anywhere or use your phone's camera. Docveta reads the text and helps organise them.
+                Drop bills, IDs, certificates or contracts anywhere on this page, or use your phone's camera. Docveta reads the text and helps organise them.
               </EmptyState>
             </Card>
           ) : (
@@ -111,7 +111,7 @@ export function HomePage() {
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-2">
                       <span className="truncate text-sm font-medium">{d.title}</span>
-                      {d.inbox && d.status === "ready" && <span className="shrink-0 rounded bg-accent-soft px-1.5 text-[11px] font-medium text-accent-soft-fg">New</span>}
+                      <NewBadge doc={d} className="shrink-0" />
                       <StatusBadge doc={d} className="shrink-0 shadow-none" />
                     </div>
                     <div className="mt-0.5 truncate text-xs text-muted">
@@ -305,7 +305,7 @@ function TopTags() {
   );
 }
 
-function StatCard({ to, search, icon, label, value, tone }: { to: string; search?: Record<string, string>; icon: React.ReactNode; label: string; value?: number; tone?: "accent" | "warning" }) {
+function StatCard({ to, search, icon, label, detail, value, tone }: { to: string; search?: Record<string, string>; icon: React.ReactNode; label: string; detail?: string; value?: number; tone?: "accent" | "warning" }) {
   return (
     <Link to={to} search={search} className="group flex items-center gap-3 rounded-xl border border-border bg-surface p-3.5 shadow-sm transition-colors hover:border-border-strong sm:p-4">
       <div
@@ -320,7 +320,10 @@ function StatCard({ to, search, icon, label, value, tone }: { to: string; search
         <div className="text-xl font-semibold leading-tight tabular-nums">
           {value?.toLocaleString() ?? "–"}
         </div>
-        <div className="text-[13px] leading-snug text-muted">{label}</div>
+        <div className="text-[13px] leading-snug text-muted">
+          {label}
+          {detail && <span className="hidden sm:inline"> · {detail}</span>}
+        </div>
       </div>
     </Link>
   );

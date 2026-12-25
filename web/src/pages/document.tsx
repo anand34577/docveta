@@ -216,11 +216,12 @@ export function DocumentDetail({ doc, page, highlight, onBack, onReviewed, compa
             <>
               {doc.inbox && canEdit && (
                 <Button size="sm" variant="primary" onClick={markReviewed} loading={update.isPending} aria-label={compact ? "Reviewed, go to next" : "Mark as reviewed"} title={compact ? "Reviewed, go to next (E)" : "Mark as reviewed"}>
-                  <CheckCheck /> <span className={compact ? "hidden 2xl:inline" : "hidden sm:inline"}>{compact ? "Reviewed & next" : "Reviewed"}</span>
+                  <CheckCheck /> <span className="lg:hidden xl:inline">Reviewed</span>
                 </Button>
               )}
-              <Button size="icon-sm" variant="ghost" asChild>
-                <a href={`/api/v1/documents/${doc.id}/file?kind=original&download=1`} aria-label="Download">
+              {/* On phones it is in the menu: the title needs the room. */}
+              <Button size="icon-sm" variant="ghost" asChild className="hidden sm:inline-flex">
+                <a href={`/api/v1/documents/${doc.id}/file?kind=original&download=1`} aria-label="Download" title="Download">
                   <Download />
                 </a>
               </Button>
@@ -306,7 +307,7 @@ export function DocumentDetail({ doc, page, highlight, onBack, onReviewed, compa
 
       <aside className={cn("w-full shrink-0 overflow-y-auto scrollbar-thin bg-surface lg:block", compact ? "lg:w-[320px] 2xl:w-[400px]" : "lg:w-[360px] xl:w-[400px]", pane === "details" ? "block" : "hidden")}>
         <Tabs value={tab} onValueChange={setTab}>
-          <TabsList className="sticky top-0 z-10 h-14 items-end bg-surface px-3">
+          <TabsList className={cn("sticky top-0 z-10 h-14 items-end bg-surface px-3", compact && "gap-0 px-2 2xl:gap-1 2xl:px-3 [&>button]:px-2 2xl:[&>button]:px-3")}>
             <TabsTrigger value="details">Details</TabsTrigger>
             <TabsTrigger value="notes">Notes{doc.note_count ? ` (${doc.note_count})` : ""}</TabsTrigger>
             <TabsTrigger value="text">Text</TabsTrigger>

@@ -3,6 +3,7 @@ import { useParams } from "@tanstack/react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Bell, Bookmark, KeyRound, Link2, LogIn, Monitor, Plus, Shield, Smartphone, Trash2, User } from "lucide-react";
 import { toast } from "sonner";
+import { takeSignInError } from "@/lib/signin-error";
 import { api, ApiError, errorMessage } from "@/lib/api";
 import { keys, useChannels, useStatus } from "@/lib/queries";
 import type { ApiToken, Channel, Identity, Session } from "@/lib/types";
@@ -207,12 +208,12 @@ function SingleSignOnCard() {
   const qc = useQueryClient();
   const ids = useQuery({ queryKey: ["identities"], queryFn: () => api.get<{ items: Identity[] }>("/me/identities").then((r) => r.items) });
   React.useEffect(() => {
-    // Back from the provider: /settings/security?sso=linked or ?sso_error=…
+    // Back from the provider: /settings/security?sso=linked or ?failed=1
     const q = new URLSearchParams(window.location.search);
     if (q.get("sso") === "linked") toast.success("Single sign-on connected. You can now use it to sign in.");
-    const e = q.get("sso_error");
+    const e = takeSignInError();
     if (e) toast.error(e);
-    if (q.has("sso") || q.has("sso_error")) window.history.replaceState(null, "", window.location.pathname);
+    if (q.has("sso") || q.has("failed")) window.history.replaceState(null, "", window.location.pathname);
   }, []);
   if (!status.data?.oidc.enabled && !ids.data?.length) return null;
   const unlink = async (id: string) => {
@@ -474,6 +475,7 @@ const scopeLabels: Record<string, string> = {
   "documents:read": "Read documents",
   "documents:write": "Edit documents",
   upload: "Upload documents",
+  account: "Change your account (name, signed-in devices, tokens, notifications)",
   admin: "Administration",
 };
 
