@@ -1,5 +1,7 @@
 package app.docveta.android
 
+import app.docveta.android.data.Library
+import app.docveta.android.data.PhoneSide
 import android.app.Application
 import app.docveta.android.data.AiStatus
 import app.docveta.android.data.ApiClient
@@ -30,8 +32,17 @@ class AppContainer(app: Application) {
             signedOut.tryEmit(Unit)
         }
     })
+    /** The documents kept on this phone. In the app's own files, never in the cache, which Android may empty. */
+    val library = Library(java.io.File(app.filesDir, "library"))
+
+    /** Answers for the phone's own documents, and for the server while it can't be reached. */
+    val phone = PhoneSide(session, library, java.io.File(app.filesDir, "accounts")).also { api.phone = it }
+
     val repo = Repository(api, session, app.cacheDir, android.os.Build.MODEL ?: "Android phone")
-    val uploads = UploadManager(app, api, session)
+    val uploads = UploadManager(app, api, session, phone)
+
+    /** Just signed in: offer to send the documents that are only on this phone. */
+    var askToSend = false
 
     /** For work that outlives a screen (refreshing what the server offers). */
     val appScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Main)
@@ -41,6 +52,20 @@ class AppContainer(app: Application) {
 
     /** Whether the server has AI (Ask, meaning-based search, similar documents). */
     val ai = androidx.compose.runtime.mutableStateOf(AiStatus())
+
+    init {
+        // Signed in with a version that didn't keep this.
+        if (session.signedIn && session.account == null) Repository.meOf(session)?.let { session.account = "${session.serverUrl}|${it.id}" }
+    }
+
+    /**
+     * The server can be reached: send what waited, then fetch the details of what changed there.
+     * [now] also wakes uploads that are pausing after a failure.
+     */
+    suspend fun catchUp(now: Boolean) {
+        uploads.schedule(now)
+        runCatching { if (phone.sendChanges { api.direct(it) }) phone.fetchAll { api.direct(it) } }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
+    }
 
     fun refreshAi() {
         appScope.launch { ai.value = repo.aiStatus() }
@@ -69,6 +94,9 @@ class DocvetaApp : Application(), ImageLoaderFactory {
         .okHttpClient { container.api.imageClient }
         .memoryCache { MemoryCache.Builder(this).maxSizePercent(0.2).build() }
         .diskCache { DiskCache.Builder().directory(cacheDir.resolve("thumbs")).maxSizeBytes(80L * 1024 * 1024).build() }
+        // The address changes with the file, so a stored thumbnail never goes stale; without this it
+        // would be asked for again, and be missing offline.
+        .respectCacheHeaders(false)
         .crossfade(true)
         .build()
 }

@@ -121,6 +121,21 @@ class SessionStore(private val kv: KeyValueStore) {
         get() = kv.get("me")
         set(v) = kv.put("me", v)
 
+    /** The app is used without a server: everything stays on this phone. */
+    var localOnly: Boolean
+        get() = kv.get("local_only") == "1"
+        set(v) = kv.put("local_only", if (v) "1" else null)
+
+    /** Name, date format and look, while there's no server to keep them (JSON of the account). */
+    var localMe: String?
+        get() = kv.get("local_me")
+        set(v) = kv.put("local_me", v)
+
+    /** Who is signed in where: what one account left to send is never sent by another. */
+    var account: String?
+        get() = kv.get("account")
+        set(v) = kv.put("account", v)
+
     /** Searches made in Documents, newest first (offered again when the search box is empty). */
     var recentSearches: List<String>
         get() = kv.get("recent_searches")?.split('\n')?.filter { it.isNotBlank() }.orEmpty()
@@ -143,12 +158,20 @@ class SessionStore(private val kv: KeyValueStore) {
         recentDocs = listOf(id to t) + recentDocs.filterNot { it.first == id }
     }
 
+    /** A document of this phone has a new id: that of the server. */
+    fun movedDoc(id: String, serverId: String) {
+        recentDocs = recentDocs.map { if (it.first == id) serverId to it.second else it }.distinctBy { it.first }
+    }
+
     /** A document that is gone (deleted, or no longer shared with this account). */
     fun forgetDoc(id: String) {
         recentDocs = recentDocs.filterNot { it.first == id }
     }
 
     val signedIn: Boolean get() = !token.isNullOrBlank() && !serverUrl.isNullOrBlank()
+
+    /** There is something to show: an account, or the documents on this phone. */
+    val inUse: Boolean get() = signedIn || localOnly
 
     fun signOut() {
         token = null
@@ -157,6 +180,7 @@ class SessionStore(private val kv: KeyValueStore) {
         userName = null
         userEmail = null
         cachedMe = null
+        account = null
         recentSearches = emptyList()
         recentDocs = emptyList()
     }

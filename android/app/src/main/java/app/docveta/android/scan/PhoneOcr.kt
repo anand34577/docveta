@@ -7,6 +7,7 @@ import android.content.IntentFilter
 import android.graphics.BitmapFactory
 import android.os.BatteryManager
 import android.os.PowerManager
+import app.docveta.android.data.PageText
 import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -73,16 +74,21 @@ object PhoneOcr {
         OcrModels.fetch(ctx, normalised(script), anyNetwork = false)
     }
 
+    /** A reader with the languages on this phone. */
+    fun reader(ctx: Context) = OnnxOcr({ OcrModels.model(ctx, it) }, { OcrModels.dict(ctx, it) }, OcrModels.available(ctx))
+
+    /** The words of a page as lines of text. */
+    fun textOf(words: List<PdfWord>): String = buildString { words.forEach { append(it.text).append(if (it.last) '\n' else ' ') } }.trim()
+
     /**
-     * Reads the pages in [dir] and writes [pdf] again with their text. Returns false when there was
-     * nothing to add (no text found, or this build has no models).
+     * Reads the pages in [dir] and writes [pdf] again with their text, which it returns. Null when
+     * there was nothing to add (no text found, or this build has no models).
      */
-    suspend fun makeSearchable(ctx: Context, dir: File, pdf: File, title: String, script: String): Boolean = withContext(Dispatchers.Default) {
-        val list = File(dir, "pages.json").takeIf { it.exists() } ?: return@withContext false
+    suspend fun makeSearchable(ctx: Context, dir: File, pdf: File, title: String, script: String): List<PageText>? = withContext(Dispatchers.Default) {
+        val list = File(dir, "pages.json").takeIf { it.exists() } ?: return@withContext null
         val pages = app.docveta.android.data.AppJson.decodeFromString(kotlinx.serialization.builtins.ListSerializer(OcrPageFile.serializer()), list.readText())
-        val scripts = OcrModels.available(ctx)
-        if (scripts.isEmpty()) return@withContext false
-        OnnxOcr({ OcrModels.model(ctx, it) }, { OcrModels.dict(ctx, it) }, scripts).use { ocr ->
+        if (OcrModels.available(ctx).isEmpty()) return@withContext null
+        reader(ctx).use { ocr ->
             var anyText = false
             val out = pages.map { p ->
                 val jpeg = File(dir, p.file).readBytes()
@@ -91,14 +97,14 @@ object PhoneOcr {
                 val raw = p.raw?.let { File(dir, it).readBytes() }
                 PdfPageImage(raw ?: jpeg, p.width, p.height, p.gray, words, flate = raw != null, bits = p.bits)
             }
-            if (!anyText) return@withContext false
+            if (!anyText) return@withContext null
             val tmp = File(pdf.parentFile, pdf.name + ".part")
             tmp.outputStream().use { PdfWriter.write(out, it, title) }
             if (!tmp.renameTo(pdf)) {
                 tmp.copyTo(pdf, overwrite = true)
                 tmp.delete()
             }
-            true
+            out.mapIndexed { i, p -> PageText(textOf(p.words), i + 1) }
         }
     }
 

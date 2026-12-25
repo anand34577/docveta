@@ -69,6 +69,12 @@ class ApiClient(
     /** The client used for images and downloads (Coil shares it so thumbnails carry the token). */
     val imageClient: OkHttpClient get() = authed
 
+    /** Answers for documents on this phone, and for the server while it can't be reached. */
+    var phone: PhoneSide? = null
+
+    // Finding out that the server can't be reached mustn't keep the person waiting when the phone can answer.
+    private val quick: OkHttpClient by lazy { authed.newBuilder().connectTimeout(5, TimeUnit.SECONDS).build() }
+
     val baseUrl: String get() = session.serverUrl.orEmpty()
 
     private fun authInterceptor() = Interceptor { chain ->
@@ -97,13 +103,22 @@ class ApiClient(
     }
 
     suspend fun send(method: String, path: String, query: Map<String, String?> = emptyMap(), multi: List<Pair<String, String>> = emptyList(), body: String? = null, headers: Map<String, String> = emptyMap()): String {
+        val call = ApiCall(method, path, query, multi, body, headers)
+        return phone?.send(call) { direct(it, quick = true) } ?: direct(call)
+    }
+
+    /** Asks the server itself. */
+    suspend fun direct(c: ApiCall, quick: Boolean = false): String {
+        if (session.serverUrl.isNullOrBlank()) throw ApiException(501, "needs_server", "This needs a Docveta server. You can connect one in Settings.")
+        val method = c.method
+        val body = c.body
         val rb: RequestBody? = when {
             body != null -> body.toRequestBody(JSON)
             method == "POST" || method == "PUT" || method == "PATCH" -> "".toRequestBody(JSON)
             else -> null
         }
-        val req = Request.Builder().url(url(path, query, multi)).method(method, rb).header("Accept", "application/json").apply { headers.forEach { (k, v) -> header(k, v) } }.build()
-        return execute(req) { it.body?.string().orEmpty() }
+        val req = Request.Builder().url(url(c.path, c.query, c.multi)).method(method, rb).header("Accept", "application/json").apply { c.headers.forEach { (k, v) -> header(k, v) } }.build()
+        return execute(req, if (quick) this.quick else authed) { it.body?.string().orEmpty() }
     }
 
     suspend inline fun <reified T> get(path: String, query: Map<String, String?> = emptyMap(), multi: List<Pair<String, String>> = emptyList()): T =
@@ -175,6 +190,13 @@ class ApiClient(
      * With [body] (JSON) the request is a POST: a ZIP of several documents is asked for that way.
      */
     suspend fun download(path: String, query: Map<String, String?>, dest: File, onProgress: (Float) -> Unit = {}, body: String? = null) {
+        phone?.localFile(path)?.let { f ->
+            withContext(Dispatchers.IO) {
+                dest.parentFile?.mkdirs()
+                f.copyTo(dest, overwrite = true)
+            }
+            return
+        }
         val req = Request.Builder().url(url(path, query)).apply { if (body != null) post(body.toRequestBody(JSON)) }.build()
         execute(req) { res ->
             val body = res.body ?: throw ApiException(0, "empty", "The server sent nothing")

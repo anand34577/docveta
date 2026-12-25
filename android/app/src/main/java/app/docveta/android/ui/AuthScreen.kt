@@ -26,6 +26,11 @@ import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.activity.compose.BackHandler
+import androidx.compose.material.icons.outlined.PhoneAndroid
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -68,7 +73,7 @@ class SsoInbox {
 
 /** First run: which server, then who you are. Ends with an access token that keeps the phone signed in. */
 @Composable
-fun AuthScreen(sso: SsoInbox, onSignedIn: () -> Unit) {
+fun AuthScreen(sso: SsoInbox, onSignedIn: () -> Unit, onWithoutServer: () -> Unit, onBack: (() -> Unit)? = null) {
     val c = LocalContainer.current
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -159,6 +164,11 @@ fun AuthScreen(sso: SsoInbox, onSignedIn: () -> Unit) {
         }
     }
 
+    BackHandler(step != Step.Server || onBack != null) {
+        error = null
+        if (step == Step.Server) onBack?.invoke() else { step = Step.Server; password = ""; code = "" }
+    }
+    val waiting = remember { c.library.all().count { it.doc.deletedAt == null } }
     Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).statusBarsPadding().navigationBarsPadding().imePadding()) {
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp, vertical = 32.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
             Box(Modifier.size(64.dp).clip(RoundedCornerShape(18.dp)).background(MaterialTheme.colorScheme.primary), contentAlignment = Alignment.Center) {
@@ -167,7 +177,7 @@ fun AuthScreen(sso: SsoInbox, onSignedIn: () -> Unit) {
             Spacer(Modifier.height(20.dp))
             Text(
                 when (step) {
-                    Step.Server -> "Welcome to Docveta"
+                    Step.Server -> if (onBack != null) "Connect to a server" else "Welcome to Docveta"
                     Step.Login -> "Sign in"
                     Step.Code -> "Two-step sign-in"
                     Step.Token -> "Sign in with a token"
@@ -179,7 +189,7 @@ fun AuthScreen(sso: SsoInbox, onSignedIn: () -> Unit) {
             Spacer(Modifier.height(6.dp))
             Text(
                 when (step) {
-                    Step.Server -> "Connect to your own Docveta server."
+                    Step.Server -> if (onBack != null) "Your documents stay on this phone until the server has them. You choose where they go after signing in." else "Your documents, on your own server or just on this phone."
                     Step.Login -> "to ${base.removePrefix("https://").removePrefix("http://")}"
                     Step.Code -> "Enter the 6-digit code from your authenticator app, or a recovery code."
                     Step.Token -> "Create an access token in Docveta on the web (Settings, API tokens) and paste it here."
@@ -206,6 +216,17 @@ fun AuthScreen(sso: SsoInbox, onSignedIn: () -> Unit) {
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Go), keyboardActions = KeyboardActions(onGo = { openInvite() }),
                         )
                         if (inviteLink.isNotBlank()) TextButton({ openInvite() }, Modifier.align(Alignment.CenterHorizontally), enabled = !busy) { Text("Open invitation") }
+                        HorizontalDivider(Modifier.padding(vertical = 8.dp))
+                        if (onBack != null) TextButton(onBack, Modifier.align(Alignment.CenterHorizontally)) { Text("Not now") }
+                        else {
+                            OutlinedButton(onWithoutServer, Modifier.fillMaxWidth().height(52.dp), shape = RoundedCornerShape(14.dp)) {
+                                Icon(Icons.Outlined.PhoneAndroid, null, Modifier.size(18.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text(if (waiting > 0) "Open the ${plural(waiting, "document")} on this phone" else "Use without a server")
+                            }
+                            Text("Scan, search and organise with no internet. You can connect a server later, and your documents go with you.",
+                                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
+                        }
                     }
                     Step.Setup -> {
                         OutlinedTextField(name, { name = it }, label = { Text("Your name") }, singleLine = true, modifier = Modifier.fillMaxWidth())

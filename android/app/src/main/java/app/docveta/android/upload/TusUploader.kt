@@ -19,6 +19,10 @@ import okio.BufferedSink
 class TusUploader(private val api: ApiClient, private val chunkSize: Int = 2 * 1024 * 1024) {
     private val version = "1.0.0"
 
+    /** The upload begun earlier was no longer known to the server, so this was a fresh start: the first try may have got through. */
+    var startedOver = false
+        private set
+
     /**
      * Uploads [file] and returns the new document's id.
      * [uploadUrl] is the address of an upload begun earlier (null to start one); [onUrl] reports a new one so the caller can keep it.
@@ -32,10 +36,11 @@ class TusUploader(private val api: ApiClient, private val chunkSize: Int = 2 * 1
     ): String {
         val total = file.length()
         var url = uploadUrl
+        startedOver = false
         var offset = 0L
         if (url != null) {
             val o = headOffset(url)
-            if (o == null) url = null else offset = o
+            if (o == null) { url = null; startedOver = true } else offset = o
         }
         if (url == null) {
             url = create(total, meta)

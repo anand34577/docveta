@@ -142,7 +142,7 @@ private class MemoryCookies : CookieJar {
     override fun loadForRequest(url: HttpUrl) = jar[url.host].orEmpty().filter { it.matches(url) }
 }
 
-/** Everything the screens do against the server. */
+/** Everything the screens do, on the server or on the phone (see [PhoneSide]). */
 class Repository(val api: ApiClient, val session: SessionStore, val cacheDir: File, private val deviceName: String = "Android phone") {
 
     /* ------------------------------------------------------------ sign-in */
@@ -193,7 +193,8 @@ class Repository(val api: ApiClient, val session: SessionStore, val cacheDir: Fi
         session.serverUrl = base
         session.token = token.trim()
         try {
-            val me = me()
+            val me = serverMe()
+            session.localOnly = false
             session.userName = me.displayName
             session.userEmail = me.email
         } catch (e: Exception) {
@@ -277,7 +278,8 @@ class Repository(val api: ApiClient, val session: SessionStore, val cacheDir: Fi
         session.tokenScopes = created.token?.scopes?.joinToString(",") ?: appScopes(admin).joinToString(",")
         runCatching { loginPost("$base/api/v1/auth/logout", "{}") } // the web session isn't needed any more
         loginHttp = newLoginClient()
-        val me = me()
+        val me = serverMe()
+        session.localOnly = false
         session.userName = me.displayName
         session.userEmail = me.email
     }
@@ -293,7 +295,9 @@ class Repository(val api: ApiClient, val session: SessionStore, val cacheDir: Fi
     /** False when this phone signed in before the app asked for the admin permission. Unknown (older sign-ins) counts as missing. */
     val hasAdminScope: Boolean get() = session.tokenScopes?.split(',')?.contains("admin") == true
 
+    /** Signs out and forgets the account's documents. What was added on this phone and isn't on the server yet stays. */
     suspend fun signOut() {
+        api.phone?.deleteMirror()
         session.tokenId?.let { id -> runCatching { api.delete("/me/tokens/$id") } }
         session.signOut()
         cacheDir.resolve("docs").deleteRecursively()
@@ -343,10 +347,28 @@ class Repository(val api: ApiClient, val session: SessionStore, val cacheDir: Fi
 
     /* ------------------------------------------------------------ reading */
 
-    suspend fun me(): Me = api.get<Me>("/me").also { m -> runCatching { session.cachedMe = AppJson.encodeToString(Me.serializer(), m) } }
+    suspend fun me(): Me = api.get<Me>("/me").also(::remember)
 
-    /** The account from the last time the server answered, if any. */
-    fun cachedMe(): Me? = session.cachedMe?.let { runCatching { AppJson.decodeFromString(Me.serializer(), it) }.getOrNull() }
+    /** The account from the server itself: while signing in, the phone may still be in use without one. */
+    private suspend fun serverMe(): Me = AppJson.decodeFromString<Me>(api.direct(ApiCall("GET", "/me", emptyMap(), emptyList(), null, emptyMap()))).also(::remember)
+
+    private fun remember(m: Me) {
+        if (m.id.startsWith(LOCAL)) return
+        runCatching { session.cachedMe = AppJson.encodeToString(Me.serializer(), m) }
+        session.account = "${session.serverUrl}|${m.id}"
+    }
+
+    /** Asks the server itself, whatever the phone knows: is it there, and what's new? Throws when it can't be reached. */
+    suspend fun check(): Pair<Me, Stats> {
+        suspend fun ask(path: String) = api.direct(ApiCall("GET", path, emptyMap(), emptyList(), null, emptyMap()))
+        val m = serverMe()
+        val s = AppJson.decodeFromString<Stats>(ask("/documents/stats"))
+        api.phone?.reached(true)
+        return m to s
+    }
+
+    /** The account from the last time the server answered, if any; without a server, the one on this phone. */
+    fun cachedMe(): Me? = if (session.localOnly) api.phone?.localMe() else meOf(session)
     suspend fun stats(): Stats = api.get("/documents/stats")
     suspend fun aiStatus(): AiStatus = runCatching { api.get<AiStatus>("/ai/status") }.getOrDefault(AiStatus())
 
@@ -446,9 +468,12 @@ class Repository(val api: ApiClient, val session: SessionStore, val cacheDir: Fi
     /* ------------------------------------------------------------ files */
 
     /** The thumbnail of a document known only by its id (a collection's cover). */
-    fun coverUrl(documentId: String): String = api.url("/documents/$documentId/thumbnail").toString()
+    fun coverUrl(documentId: String): String = localThumbnail(documentId) ?: api.url("/documents/$documentId/thumbnail").toString()
 
-    fun thumbnailUrl(d: Document): String = api.url("/documents/${d.id}/thumbnail", mapOf("v" to fileSignature(d))).toString()
+    private fun localThumbnail(id: String): String? =
+        if (id.startsWith(LOCAL)) api.phone?.library?.thumbnail(id)?.let { "file://${it.path}" } ?: "" else null
+
+    fun thumbnailUrl(d: Document): String = localThumbnail(d.id) ?: api.url("/documents/${d.id}/thumbnail", mapOf("v" to fileSignature(d))).toString()
 
     /**
      * Changes when the file itself changes (new version, pages edited, searchable PDF made), but
@@ -474,11 +499,20 @@ class Repository(val api: ApiClient, val session: SessionStore, val cacheDir: Fi
 
     /** The best viewable copy of a document in the cache (downloaded once per file change). */
     suspend fun viewableFile(d: Document, onProgress: (Float) -> Unit = {}): File {
+        api.phone?.library?.get(d.id)?.let { return api.phone!!.library.file(it) }
         val name = viewableName(d)
         val kind = name.substringAfterLast('-').substringBefore('.')
         val f = File(cacheDir, "docs/$name")
         if (!f.exists() || f.length() == 0L) {
-            api.download("/documents/${d.id}/file", mapOf("kind" to kind), f, onProgress)
+            // Offline, the copy opened last is better than none, even if the file has changed since.
+            val older = f.parentFile?.listFiles { x -> x.name.startsWith("${d.id}-") && x.length() > 0 && !x.name.endsWith(".part") }?.maxByOrNull { it.lastModified() }
+            if (older != null && api.phone?.reachable?.value == false) return older
+            try {
+                api.download("/documents/${d.id}/file", mapOf("kind" to kind), f, onProgress)
+            } catch (e: ApiException) {
+                if (!e.isNetwork) throw e
+                return older ?: throw ApiException(0, "network", "This file isn't on the phone yet. It opens once the server can be reached.")
+            }
             // Older copies of this document aren't needed any more.
             f.parentFile?.listFiles { x -> x.name.startsWith("${d.id}-") && x.name != name }?.forEach { it.delete() }
             trimCache(File(cacheDir, "docs"), VIEW_CACHE_BYTES, keep = f)
@@ -559,6 +593,10 @@ class Repository(val api: ApiClient, val session: SessionStore, val cacheDir: Fi
         }
         awaitClose { call.cancel() }
     }.flowOn(Dispatchers.IO)
+
+    companion object {
+        fun meOf(session: SessionStore): Me? = session.cachedMe?.let { runCatching { AppJson.decodeFromString(Me.serializer(), it) }.getOrNull() }
+    }
 }
 
 

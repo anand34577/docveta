@@ -152,6 +152,10 @@ private fun LiveCamera(session: ScanSession, autoDefault: Boolean, onDone: () ->
     // the thumbnail and Back wait for the page to be added, then go.
     var leaving by remember { mutableStateOf<(() -> Unit)?>(null) }
     fun leave(go: () -> Unit) { if (capturing) leaving = go else go() }
+    var asking by remember { mutableStateOf(false) }
+    if (asking) app.docveta.android.ui.ConfirmDialog(
+        "Throw away this scan?", "Its ${app.docveta.android.ui.plural(session.pages.size, "page")} will be deleted. To keep them, go Back instead: they wait here for you.", "Throw away", destructive = true, onDismiss = { asking = false },
+    ) { session.discard(); onClose() }
     BackHandler(enabled = capturing) { leaving = onClose }
 
     fun shoot() {
@@ -281,7 +285,7 @@ private fun LiveCamera(session: ScanSession, autoDefault: Boolean, onDone: () ->
 
         // Top bar
         Row(Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 8.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            RoundIcon(Icons.Outlined.Close, "Close") { session.discard(); onClose() }
+            RoundIcon(Icons.Outlined.Close, "Close") { if (session.pages.isEmpty()) onClose() else asking = true }
             Spacer(Modifier.weight(1f))
             // One document, or a pile: every page (or every front and back) its own document.
             Text(

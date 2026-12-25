@@ -34,6 +34,7 @@ import androidx.compose.material.icons.outlined.DocumentScanner
 import androidx.compose.material.icons.outlined.Inbox
 import androidx.compose.material.icons.outlined.Menu
 import androidx.compose.material.icons.outlined.Notifications
+import androidx.compose.material.icons.outlined.SyncProblem
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
@@ -95,6 +96,9 @@ val LocalPickFiles = androidx.compose.runtime.compositionLocalOf<() -> Unit> { {
 
 @Composable
 fun produceAi(): androidx.compose.runtime.State<AiStatus> = LocalAi.current
+
+/** How often to look for what changed on the server, while the app is open. */
+private const val CATCH_UP_MS = 15 * 60_000L
 
 private object Route {
     const val Inbox = "inbox"
@@ -171,8 +175,10 @@ class ShareInbox {
 }
 
 @Composable
-fun MainShell(shared: ShareInbox, onSignedOut: () -> Unit) {
+fun MainShell(shared: ShareInbox, onSignedOut: () -> Unit, onConnect: () -> Unit) {
     val c = LocalContainer.current
+    val local = c.session.localOnly // using the app without a server
+    val changes by (c.phone.mirror?.changes ?: remember { kotlinx.coroutines.flow.MutableStateFlow(emptyList()) }).collectAsStateWithLifecycle()
     val nav = rememberNavController()
     val scan = container("scan") { ScanSession(it) }
     // Start from the account as last seen, so the app opens (and scans) without the server.
@@ -193,13 +199,27 @@ fun MainShell(shared: ShareInbox, onSignedOut: () -> Unit) {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     LaunchedEffect(lifecycle) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            c.uploads.schedule()
+            if (local) c.library.changes.collect {
+                me = c.repo.me()
+                stats = c.repo.stats()
+            }
             var failures = 0
+            var caughtUp = 0L
             while (true) {
                 try {
-                    me = c.repo.me()
-                    stats = c.repo.stats().also { c.session.serverReadsText = it.ocrAvailable }
+                    val (m, s) = c.repo.check()
+                    me = m
+                    c.session.serverReadsText = s.ocrAvailable
+                    // What is still on this phone counts too: it's in the same lists.
+                    stats = s.copy(inbox = s.inbox + c.library.all().count { it.doc.inbox && it.doc.deletedAt == null })
                     loadError = null
-                    if (offline) c.uploads.schedule() // back online: send what waited
+                    // Back online, or a while ago: send what waited, and see what changed there.
+                    if (failures > 0 || System.currentTimeMillis() - caughtUp > CATCH_UP_MS) {
+                        val back = failures > 0
+                        caughtUp = System.currentTimeMillis()
+                        c.appScope.launch { c.catchUp(now = back) }
+                    } else c.phone.mirror?.save()
                     offline = false
                     failures = 0
                 } catch (e: kotlinx.coroutines.CancellationException) {
@@ -211,9 +231,13 @@ fun MainShell(shared: ShareInbox, onSignedOut: () -> Unit) {
                     // One failed check is often just a Wi-Fi/mobile handover: say so on the second.
                     failures = if (unreachable) failures + 1 else 0
                     offline = failures >= 2 || (unreachable && me == null)
+                    if (unreachable) {
+                        c.phone.reached(false)
+                        stats = runCatching { c.repo.stats() }.getOrNull() ?: stats
+                    }
                     if (me == null) loadError = e.friendly()
                 }
-                delay(if (failures > 0) 10_000 else 30_000)
+                delay(if (failures == 1) 3_000 else if (failures > 0) 10_000 else 30_000)
             }
         }
     }
@@ -245,6 +269,8 @@ fun MainShell(shared: ShareInbox, onSignedOut: () -> Unit) {
         val inMain = route in setOf(Route.Inbox, Route.Docs, Route.Ask, Route.More)
         val uploads by c.uploads.items.collectAsStateWithLifecycle()
         val busy = uploads.count { it.active }
+        val refused = changes.count { it.error != null }
+        val unsent = changes.size - refused
 
         Scaffold(contentWindowInsets = androidx.compose.foundation.layout.WindowInsets(0, 0, 0, 0), bottomBar = {
             if (inMain) Column {
@@ -252,18 +278,27 @@ fun MainShell(shared: ShareInbox, onSignedOut: () -> Unit) {
                     Row(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainerHighest).padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                         Icon(Icons.Outlined.CloudOff, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                         Spacer(Modifier.width(10.dp))
-                        Text("Can't reach the server. You can still scan; uploads wait until it's back.", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("Offline. You see what this phone knows; scans and changes are sent once the server is back.", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
-                AnimatedVisibility(busy > 0) {
+                AnimatedVisibility(refused > 0) {
+                    Row(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.errorContainer).clickable { nav.navigate(Route.Uploads) }.padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Outlined.SyncProblem, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onErrorContainer)
+                        Spacer(Modifier.width(10.dp))
+                        Text("${plural(refused, "change")} made offline ${if (refused == 1) "needs" else "need"} your decision", Modifier.weight(1f), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onErrorContainer)
+                        Text("Review", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onErrorContainer)
+                    }
+                }
+                AnimatedVisibility(busy > 0 || unsent > 0) {
                     Row(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.primaryContainer).clickable { nav.navigate(Route.Uploads) }.padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                         if (!offline) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
                         else Icon(Icons.Outlined.CloudOff, null, Modifier.size(16.dp))
                         Spacer(Modifier.width(10.dp))
-                        Text(if (offline) "$busy file${if (busy == 1) "" else "s"} waiting to upload" else "Uploading $busy file${if (busy == 1) "" else "s"}…", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onPrimaryContainer)
+                        val what = listOfNotNull(plural(busy, "file").takeIf { busy > 0 }, plural(unsent, "change").takeIf { unsent > 0 }).joinToString(" and ")
+                        Text(if (offline) "$what waiting to be sent" else "Sending $what…", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onPrimaryContainer)
                     }
                 }
-                BottomBar(nav, route, stats?.inbox ?: 0, ai.value.chat)
+                BottomBar(nav, route, stats?.inbox ?: 0, ai.value.chat && !local, alerts = !local)
             }
         }) { pad ->
             NavHost(
@@ -294,7 +329,7 @@ fun MainShell(shared: ShareInbox, onSignedOut: () -> Unit) {
                 }, onEdit = { id -> nav.navigate("scan/crop/$id") }, onClose = back) }
                 composable(Route.Review) {
                     ReviewScreen(scan, onAddMore = { nav.navigate(Route.Scan) }, onEdit = { id -> nav.navigate("scan/crop/$id") },
-                        onUploaded = { nav.popBackStack(Route.Docs, false); nav.navigate(Route.Uploads) }, onBack = back)
+                        onUploaded = { nav.popBackStack(Route.Docs, false); if (!local) nav.navigate(Route.Uploads) }, onBack = back)
                 }
                 composable(Route.Crop, arguments = listOf(navArgument("pageId") { type = NavType.StringType })) { CropScreen(scan, it.arguments!!.getString("pageId")!!, onBack = back) }
                 composable(Route.Uploads) { Box(Modifier.fillMaxSize().navigationBarsPadding()) { UploadsScreen(onBack = back, onOpen = openDoc) } }
@@ -303,13 +338,14 @@ fun MainShell(shared: ShareInbox, onSignedOut: () -> Unit) {
                 composable(Route.Collections) { CollectionsScreen(onBack = back, onOpen = { nav.navigate("collection/$it") }) }
                 composable(Route.Collection, arguments = listOf(navArgument("id") { type = NavType.StringType })) { CollectionScreen(it.arguments!!.getString("id")!!, onBack = back, onOpen = openDoc) }
                 composable(Route.View, arguments = listOf(navArgument("id") { type = NavType.StringType })) { SavedViewScreen(it.arguments!!.getString("id")!!, onBack = back, onOpen = openDoc) }
-                composable(Route.Settings) { SettingsScreen(onBack = back, onNavigate = open, onSignedOut = onSignedOut) }
+                composable(Route.Settings) { SettingsScreen(onBack = back, onNavigate = open, onSignedOut = onSignedOut, onConnect = onConnect) }
                 composable(Route.SettingsSection, arguments = listOf(navArgument("section") { type = NavType.StringType })) {
                     when (it.arguments!!.getString("section")) {
                         "profile" -> ProfileScreen(back)
                         "security" -> SecurityScreen(back)
                         "notifications" -> NotificationSettingsScreen(back)
                         "views" -> SavedViewsScreen(back, onOpen = { id -> nav.navigate("view/$id") })
+                        "copy" -> PhoneCopyScreen(back)
                         "tokens" -> TokensScreen(back, onSignedOut)
                         else -> PhoneSettingsScreen(back)
                     }
@@ -351,13 +387,20 @@ fun MainShell(shared: ShareInbox, onSignedOut: () -> Unit) {
                 }
             }
         }
-        if (shared.uris.isNotEmpty()) ShareTargetDialog(shared.uris, onDone = { shared.uris = emptyList(); nav.navigate(Route.Uploads) }, onCancel = { shared.uris = emptyList() })
-        if (picked.isNotEmpty()) ShareTargetDialog(picked, onDone = { picked = emptyList(); nav.navigate(Route.Uploads) }, onCancel = { picked = emptyList() })
+        // Just signed in, with documents that are only on this phone: they can go to the server now.
+        var sending by remember { mutableStateOf(emptyList<String>()) }
+        LaunchedEffect(Unit) {
+            if (c.askToSend && !local) sending = c.library.all().filterNot(c.phone::waits).map { it.doc.id }
+            c.askToSend = false
+        }
+        if (sending.isNotEmpty()) SendToServerDialog(sending, onDismiss = { sending = emptyList() })
+        if (shared.uris.isNotEmpty()) ShareTargetDialog(shared.uris, onDone = { shared.uris = emptyList(); if (!local) nav.navigate(Route.Uploads) }, onCancel = { shared.uris = emptyList() })
+        if (picked.isNotEmpty()) ShareTargetDialog(picked, onDone = { picked = emptyList(); if (!local) nav.navigate(Route.Uploads) }, onCancel = { picked = emptyList() })
     }
 }
 
 @Composable
-private fun BottomBar(nav: NavHostController, route: String?, inbox: Int, askAvailable: Boolean) {
+private fun BottomBar(nav: NavHostController, route: String?, inbox: Int, askAvailable: Boolean, alerts: Boolean) {
     val colors = NavigationBarItemDefaults.colors(indicatorColor = MaterialTheme.colorScheme.primaryContainer)
     fun go(r: String) = nav.navigate(r) {
         popUpTo(Route.Docs) { saveState = true } // Documents is home: Back from a tab returns there
@@ -375,7 +418,7 @@ private fun BottomBar(nav: NavHostController, route: String?, inbox: Int, askAva
             }
         })
         if (askAvailable) NavigationBarItem(route == Route.Ask, { go(Route.Ask) }, colors = colors, label = { Text("Ask") }, icon = { Icon(Icons.Outlined.AutoAwesome, null) })
-        else NavigationBarItem(false, { nav.navigate(Route.Notifications) }, colors = colors, label = { Text("Alerts") }, icon = { Icon(Icons.Outlined.Notifications, null) })
+        else if (alerts) NavigationBarItem(false, { nav.navigate(Route.Notifications) }, colors = colors, label = { Text("Alerts") }, icon = { Icon(Icons.Outlined.Notifications, null) })
         NavigationBarItem(route == Route.More, { go(Route.More) }, colors = colors, label = { Text("More") }, icon = { Icon(Icons.Outlined.Menu, null) })
     }
 }
@@ -392,11 +435,12 @@ private fun ShareTargetDialog(uris: List<Uri>, onDone: () -> Unit, onCancel: () 
     val ctx = androidx.compose.ui.platform.LocalContext.current
     AlertDialog(
         onDismissRequest = { if (!busy) onCancel() },
-        title = { Text("Add ${uris.size} file${if (uris.size == 1) "" else "s"} to Docveta") },
+        title = { Text("Add ${plural(uris.size, "file")} to Docveta?") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 if (writable.isEmpty()) Text("You can't add documents to any space.")
-                writable.forEach { s ->
+                if (c.session.localOnly) Text("They are copied into the app and stay on this phone.")
+                else writable.forEach { s ->
                     Row(Modifier.fillMaxWidth().clickable { space = s }.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                         androidx.compose.material3.RadioButton(space?.id == s.id, { space = s })
                         SpaceDot(s)
@@ -411,6 +455,7 @@ private fun ShareTargetDialog(uris: List<Uri>, onDone: () -> Unit, onCancel: () 
                 busy = true
                 scope.launch {
                     c.session.defaultSpaceId = space?.id
+                    if (c.session.localOnly) c.session.defaultSpaceId = null
                     // A file the other app no longer lets us read is skipped, but not silently.
                     val failed = uris.count { u ->
                         try {
@@ -425,8 +470,38 @@ private fun ShareTargetDialog(uris: List<Uri>, onDone: () -> Unit, onCancel: () 
                     if (failed > 0) toast(ctx, if (uris.size == 1) "Couldn't read that file" else "Couldn't read ${plural(failed, "file")}")
                     onDone()
                 }
-            }, enabled = space != null && !busy) { Text("Upload") }
+            }, enabled = space != null && !busy) { Text(if (busy) "Adding…" else if (c.session.localOnly) "Add" else "Upload") }
         },
         dismissButton = { TextButton(onCancel, enabled = !busy) { Text("Cancel") } },
+    )
+}
+
+/** Sends documents that are only on this phone to a space on the server. */
+@Composable
+fun SendToServerDialog(ids: List<String>, onDismiss: () -> Unit) {
+    val c = LocalContainer.current
+    val me = LocalMe.current
+    val writable = me.spaces.filter { it.canWrite }
+    var space by remember { mutableStateOf(writable.firstOrNull { it.isPersonal } ?: writable.firstOrNull()) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Upload ${plural(ids.size, "document")} from this phone?") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("With their dates, tags and notes. Each one stays on this phone until the server has all of it.", style = MaterialTheme.typography.bodyMedium)
+                if (writable.isEmpty()) Text("You can't add documents to any space on this server.")
+                else Text("Put them in", Modifier.padding(top = 8.dp), style = MaterialTheme.typography.labelLarge)
+                writable.forEach { s ->
+                    Row(Modifier.fillMaxWidth().clickable { space = s }.padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        androidx.compose.material3.RadioButton(space?.id == s.id, { space = s })
+                        SpaceDot(s)
+                        Spacer(Modifier.width(8.dp))
+                        Text(if (s.isPersonal) "Personal (only you)" else s.label)
+                    }
+                }
+            }
+        },
+        confirmButton = { Button({ space?.let { c.uploads.send(ids, it.id) }; onDismiss() }, enabled = space != null) { Text("Upload") } },
+        dismissButton = { TextButton(onDismiss) { Text("Keep on this phone") } },
     )
 }
