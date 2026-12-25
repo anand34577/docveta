@@ -12,6 +12,7 @@ import (
 	"github.com/riverqueue/river"
 
 	"github.com/anand34577/docveta/internal/jobs"
+	"github.com/anand34577/docveta/internal/platform/db"
 )
 
 // MaintenanceWorker runs periodic housekeeping: trash purge, session cleanup, temp
@@ -125,8 +126,8 @@ func pruneNotifications(ctx context.Context, pool *pgxpool.Pool) (int64, error) 
 	}
 }
 
-// blobGCGrace keeps unreferenced blobs for a while so backups (DB first, then blobs)
-// are always consistent and in-flight uploads are never collected.
+// blobGCGrace keeps blobs for a while after nothing points to them any more, so backups (DB
+// first, then blobs) are always consistent, and in-flight uploads are never collected.
 const blobGCGrace = 7 * 24 * time.Hour
 
 // supersededRuns are the OCR runs whose task results nothing will read again. A failed run
@@ -146,9 +147,20 @@ func (w *MaintenanceWorker) gcBlobs(ctx context.Context) error {
 		return err
 	}
 	cutoff := time.Now().Add(-blobGCGrace)
+	since, err := orphanBlobs(ctx, a.Pool)
+	if err != nil {
+		return err
+	}
 	removed := 0
+	orphans := []string{}
 	err = a.Store.Walk(ctx, func(key string, mod time.Time) error {
-		if _, ok := slices.BinarySearch(refs, maphash.String(blobSeed, key)); ok || mod.After(cutoff) {
+		if _, ok := slices.BinarySearch(refs, maphash.String(blobSeed, key)); ok {
+			return nil
+		}
+		// A file's age says when it was stored (or uploaded again), not when its last document
+		// went: that is counted from the first time it is found here.
+		if t, known := since[key]; !known || t.After(cutoff) || mod.After(cutoff) {
+			orphans = append(orphans, key)
 			return nil
 		}
 		if err := a.Store.Delete(ctx, key); err != nil {
@@ -158,6 +170,15 @@ func (w *MaintenanceWorker) gcBlobs(ctx context.Context) error {
 		return nil
 	})
 	if err != nil {
+		return err
+	}
+	if err := db.InTx(ctx, a.Pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `DELETE FROM orphan_blobs WHERE NOT (blob_key = ANY($1))`, orphans); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `INSERT INTO orphan_blobs (blob_key) SELECT unnest($1::text[]) ON CONFLICT DO NOTHING`, orphans)
+		return err
+	}); err != nil {
 		return err
 	}
 	// Old OCR task results of superseded runs are no longer needed once a newer run is current.
@@ -174,6 +195,19 @@ func (w *MaintenanceWorker) gcBlobs(ctx context.Context) error {
 		a.Log.Info("blob gc", "removed", removed)
 	}
 	return a.Settings.Set(ctx, "maintenance.blob_gc_at", time.Now(), uuid.Nil)
+}
+
+// orphanBlobs returns the blobs earlier runs found unreferenced, and since when.
+func orphanBlobs(ctx context.Context, pool *pgxpool.Pool) (map[string]time.Time, error) {
+	rows, err := pool.Query(ctx, `SELECT blob_key, since FROM orphan_blobs`)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]time.Time{}
+	var k string
+	var t time.Time
+	_, err = pgx.ForEachRow(rows, []any{&k, &t}, func() error { out[k] = t; return nil })
+	return out, err
 }
 
 // referencedBlobsSQL lists every blob key the database still points to (files, OCR results).

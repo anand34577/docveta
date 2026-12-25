@@ -7,6 +7,10 @@ import (
 	"os"
 	"strings"
 	"unicode/utf8"
+
+	"golang.org/x/text/encoding"
+	"golang.org/x/text/encoding/charmap"
+	"golang.org/x/text/encoding/unicode"
 )
 
 // Supported MIME types and how they are processed.
@@ -97,10 +101,63 @@ func Sniff(path string) (string, error) {
 		}
 		return sniffZip(f, st.Size()), nil
 	}
-	if looksLikeText(head) {
+	if looksLikeText(head) || looksLikeOldText(head) {
 		return MimeText, nil
 	}
 	return "", nil
+}
+
+// looksLikeOldText recognises text that isn't UTF-8: UTF-16 with a byte order mark (Notepad's
+// "Unicode") and Windows-1252 (older Windows programs, bank exports). Neither has control
+// characters, which nearly every binary format shows within its first bytes.
+func looksLikeOldText(b []byte) bool {
+	if enc := utf16Encoding(b); enc != nil {
+		s, err := enc.NewDecoder().Bytes(b[:len(b)&^1])
+		if err != nil {
+			return false
+		}
+		if cut := len(s) - 3; cut > 0 && bytes.HasSuffix(s, []byte("\uFFFD")) {
+			s = s[:cut] // a character cut in half by the end of the sample
+		}
+		return !bytes.Contains(s, []byte("\uFFFD")) && looksLikeText(s)
+	}
+	high := 0
+	for _, c := range b {
+		switch {
+		case c < 0x20 && c != '\n' && c != '\r' && c != '\t' && c != '\f', c == 0x7F,
+			c == 0x81, c == 0x8D, c == 0x8F, c == 0x90, c == 0x9D: // not used by Windows-1252
+			return false
+		case c >= 0x80:
+			high++
+		}
+	}
+	return high*10 < len(b)*3 // text in a western European language is mostly plain letters
+}
+
+func utf16Encoding(b []byte) encoding.Encoding {
+	switch {
+	case bytes.HasPrefix(b, []byte{0xFF, 0xFE}):
+		return unicode.UTF16(unicode.LittleEndian, unicode.UseBOM)
+	case bytes.HasPrefix(b, []byte{0xFE, 0xFF}):
+		return unicode.UTF16(unicode.BigEndian, unicode.UseBOM)
+	}
+	return nil
+}
+
+// TextUTF8 returns the content of a text file as UTF-8, whatever it was saved as.
+func TextUTF8(b []byte) []byte {
+	if enc := utf16Encoding(b); enc != nil {
+		if s, err := enc.NewDecoder().Bytes(b); err == nil {
+			return s
+		}
+	}
+	if utf8.Valid(b) {
+		return bytes.TrimPrefix(b, []byte("\uFEFF"))
+	}
+	if s, err := charmap.Windows1252.NewDecoder().Bytes(b); err == nil {
+		return s
+	}
+	return b
 }
 
 func looksLikeText(b []byte) bool {

@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -90,6 +91,8 @@ type Service struct {
 	docs   *documents.Service
 	queue  *jobs.Queue
 	log    *slog.Logger
+	// scheduled is held while RunScheduled works.
+	scheduled sync.Mutex
 	// Webhook posts JSON to a user-defined address (set by the app: SSRF-guarded).
 	Webhook func(ctx context.Context, url string, payload any) error
 }
@@ -725,6 +728,10 @@ func (w *ScheduleWorker) Work(ctx context.Context, _ *river.Job[jobs.WorkflowSch
 // RunScheduled runs workflows whose daily time has passed today and that haven't run
 // since: each matching document that hasn't been handled by that workflow yet.
 func (s *Service) RunScheduled(ctx context.Context, now time.Time) error {
+	if !s.scheduled.TryLock() {
+		return nil // the previous round is still working through a large space
+	}
+	defer s.scheduled.Unlock()
 	rows, err := s.pool.Query(ctx, `SELECT `+cols+` FROM workflows w WHERE w.enabled AND w.trigger='schedule'`)
 	if err != nil {
 		return err
@@ -750,15 +757,25 @@ func (s *Service) RunScheduled(ctx context.Context, now time.Time) error {
 		}
 		var q search.Query
 		_ = json.Unmarshal(w.Conditions, &q)
-		ids, err := s.search.MatchAll(ctx, w.SpaceID, q, 500)
-		if err != nil {
+		// Every match this workflow hasn't handled yet, however many there are. They are
+		// collected first: handling one can change what the search finds.
+		var todo []uuid.UUID
+		if err := s.search.MatchAll(ctx, w.SpaceID, q, func(ids []uuid.UUID) error {
+			rows, err := s.pool.Query(ctx, `SELECT m.id FROM unnest($2::uuid[]) WITH ORDINALITY AS m(id, n) WHERE NOT EXISTS (
+				SELECT 1 FROM workflow_runs r WHERE r.workflow_id=$1 AND r.document_id=m.id AND r.status IN ('done','skipped')) ORDER BY m.n`, w.ID, ids)
+			if err != nil {
+				return err
+			}
+			fresh, err := pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
+			todo = append(todo, fresh...)
+			return err
+		}); err != nil {
 			s.log.Warn("scheduled workflow search failed", "workflow", w.Name, "err", err)
 			continue
 		}
-		for _, id := range ids {
-			var seen bool
-			if err := s.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM workflow_runs WHERE workflow_id=$1 AND document_id=$2 AND status IN ('done','skipped'))`, w.ID, id).Scan(&seen); err != nil || seen {
-				continue
+		for _, id := range todo {
+			if ctx.Err() != nil {
+				return ctx.Err() // out of time: the next round carries on where this one stopped
 			}
 			d, gone, err := s.loadDoc(ctx, s.pool, id)
 			if err != nil || gone {

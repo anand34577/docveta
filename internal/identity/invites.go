@@ -231,6 +231,7 @@ func (s *Service) AcceptInvitation(ctx context.Context, token string, in AcceptI
 		return "", nil, err
 	}
 	var userID uuid.UUID
+	passwords := s.PasswordLoginAllowed(ctx) // before the transaction: it needs its own connection
 	err := db.InTx(ctx, s.pool, func(tx pgx.Tx) error {
 		var id uuid.UUID
 		var email *string
@@ -253,7 +254,7 @@ func (s *Service) AcceptInvitation(ctx context.Context, token string, in AcceptI
 		if nu.DisplayName == "" {
 			nu.DisplayName = name
 		}
-		if nu.Password == nil && s.PasswordLoginAllowed(ctx) {
+		if nu.Password == nil && passwords {
 			return apperr.Invalid("password", "Choose a password")
 		}
 		if err := nu.validate(); err != nil {

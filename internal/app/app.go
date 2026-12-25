@@ -194,9 +194,10 @@ func (a *App) startJobs(ctx context.Context) error {
 	river.AddWorker(workers, &MaintenanceWorker{A: a})
 
 	a.River, err = river.NewClient(riverpgxv5.New(a.Pool), &river.Config{
-		Logger:  quietLogger(a.Log),
-		Queues:  map[string]river.QueueConfig{river.QueueDefault: {MaxWorkers: max(a.Cfg.JobWorkers, 2)}},
-		Workers: workers,
+		Logger:       quietLogger(a.Log),
+		Queues:       map[string]river.QueueConfig{river.QueueDefault: {MaxWorkers: max(a.Cfg.JobWorkers, 2)}},
+		Workers:      workers,
+		ErrorHandler: jobErrors{a},
 		PeriodicJobs: []*river.PeriodicJob{
 			river.NewPeriodicJob(river.PeriodicInterval(30*time.Second),
 				func() (river.JobArgs, *river.InsertOpts) {

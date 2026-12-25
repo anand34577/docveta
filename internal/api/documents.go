@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"errors"
 	"io"
 	"mime"
@@ -362,6 +363,19 @@ func writeFile(w http.ResponseWriter, r *http.Request, f *documents.File) {
 		h.Set("Content-Security-Policy", "default-src 'none'; sandbox")
 	}
 	h.Set("Content-Disposition", mime.FormatMediaType(disp, map[string]string{"filename": f.Name}))
+	if f.Mime == "text/plain" && disp == "inline" {
+		// Shown as UTF-8 whatever it was saved as; the download stays the original, byte for byte.
+		const readable = 32 << 20
+		b, err := io.ReadAll(io.LimitReader(f.Reader, readable+1))
+		if err == nil && len(b) <= readable {
+			http.ServeContent(w, r, "", f.Modified, bytes.NewReader(documents.TextUTF8(b)))
+			return
+		}
+		if _, err := f.Reader.Seek(0, io.SeekStart); err != nil {
+			httpx.Error(w, r, err)
+			return
+		}
+	}
 	http.ServeContent(w, r, "", f.Modified, f.Reader)
 }
 

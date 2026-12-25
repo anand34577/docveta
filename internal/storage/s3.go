@@ -87,12 +87,14 @@ func isMissing(err error) bool {
 func (s *S3) Stage() (*Staged, error) { return s.tmp.NewStaged(s.commit) }
 
 // commit uploads the staged file (multipart for big ones, handled by the client) and
-// removes the local copy. Content that is already in the bucket isn't uploaded again.
+// removes the local copy. Content that is already in the bucket isn't uploaded again, unless it is
+// old: then uploading it makes it new, so garbage collection doesn't take a file that nothing
+// pointed to until now.
 func (s *S3) commit(key, tmpPath string) error {
 	defer os.Remove(tmpPath)
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Hour)
 	defer cancel()
-	if _, err := s.c.StatObject(ctx, s.bucket, s.object(key), minio.StatObjectOptions{}); err == nil {
+	if st, err := s.c.StatObject(ctx, s.bucket, s.object(key), minio.StatObjectOptions{}); err == nil && time.Since(st.LastModified) < 24*time.Hour {
 		return nil
 	}
 	_, err := s.c.FPutObject(ctx, s.bucket, s.object(key), tmpPath, minio.PutObjectOptions{ContentType: "application/octet-stream"})

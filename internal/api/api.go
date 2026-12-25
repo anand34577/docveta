@@ -208,6 +208,10 @@ func user(w http.ResponseWriter, r *http.Request) *auth.Principal {
 		httpx.Error(w, r, apperr.Unauthorized(""))
 		return nil
 	}
+	if p.Kind == auth.KindToken && !tokenAllowed(p, r) {
+		httpx.Error(w, r, apperr.Forbidden("This token doesn't have the required scope"))
+		return nil
+	}
 	return p
 }
 

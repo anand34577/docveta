@@ -75,7 +75,9 @@ func (s *Service) Login(ctx context.Context, email, password, userAgent string) 
 		return nil, apperr.Forbidden("This account is disabled. Ask an administrator.")
 	}
 	s.loginLimiter.Reset(key)
-	if s.twoFactorEnabled(ctx, id) {
+	if on, err := s.twoFactorEnabled(ctx, id); err != nil {
+		return nil, err
+	} else if on {
 		// Password is right; no session until the second factor is too.
 		return &LoginResult{Challenge: s.newChallenge(id)}, nil
 	}

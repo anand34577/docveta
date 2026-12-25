@@ -991,6 +991,7 @@ paths:
       - name: inbox
         in: query
         schema: *id007
+        description: "true: your Inbox, the documents waiting for review in spaces you can edit"
       - name: status
         in: query
         schema: *id002
@@ -4621,7 +4622,11 @@ components:
     bearerToken:
       type: http
       scheme: bearer
-      description: Personal access token (`dvt_pat_…`) created in Settings → API tokens.
+      description: >-
+        Personal access token (`dvt_pat_…`) created in Settings → API tokens. Its permissions:
+        `documents:read` for everything that reads, `documents:write` for changes (and reading),
+        `upload` for uploading only, `account` for `/me/…` and notification channels,
+        `admin` for `/admin/…`. `GET /me` works with every token. Without the permission: 403.
     workerToken:
       type: http
       scheme: bearer

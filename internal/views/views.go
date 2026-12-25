@@ -16,6 +16,7 @@ import (
 	"github.com/anand34577/docveta/internal/apperr"
 	"github.com/anand34577/docveta/internal/auth"
 	"github.com/anand34577/docveta/internal/platform/db"
+	"github.com/anand34577/docveta/internal/search"
 	"github.com/anand34577/docveta/internal/spaces"
 )
 
@@ -84,6 +85,24 @@ func (in *Input) validate(create bool) error {
 	}
 	if in.Query != nil && (!validJSONObject(in.Query) || len(in.Query) > 16<<10) {
 		v.Add("query", "Invalid query")
+	}
+	if in.Query != nil {
+		// Dates that aren't dates would make the view impossible to open.
+		var d struct {
+			From string `json:"date_from"`
+			To   string `json:"date_to"`
+		}
+		_ = json.Unmarshal(in.Query, &d)
+		var q search.Query
+		if d.From != "" {
+			q.DateFrom = &d.From
+		}
+		if d.To != "" {
+			q.DateTo = &d.To
+		}
+		if err := q.Validate(); err != nil {
+			return err
+		}
 	}
 	if in.Display != nil && (!validJSONObject(in.Display) || len(in.Display) > 4<<10) {
 		v.Add("display", "Invalid display settings")

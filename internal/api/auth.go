@@ -102,16 +102,16 @@ func (a *API) registerAuth(mux router) {
 	mux.HandleFunc("GET /api/v1/auth/oidc/start", func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
 		o := identity.OIDCStartOptions{BaseURL: a.publicBase(r), ReturnTo: q.Get("return_to")}
-		fail := "/login?error="
+		failTo := "/login"
 		if q.Get("link") == "1" {
 			// Connect SSO to the signed-in account (Settings → Security).
 			p := auth.From(r.Context())
 			if p == nil || p.Kind != auth.KindSession {
-				http.Redirect(w, r, fail+url.QueryEscape("Sign in first, then connect single sign-on in Settings → Security."), http.StatusSeeOther)
+				a.failSignIn(w, r, failTo, "Sign in first, then connect single sign-on in Settings → Security.")
 				return
 			}
 			o.LinkUser = p.UserID
-			fail = "/settings/security?sso_error="
+			failTo = "/settings/security"
 		}
 		if q.Get("app") == "1" {
 			o.AppChallenge = q.Get("code_challenge")
@@ -122,7 +122,7 @@ func (a *API) registerAuth(mux router) {
 		}
 		redirect, cookie, err := a.Identity.OIDCStart(r.Context(), o)
 		if err != nil {
-			http.Redirect(w, r, fail+url.QueryEscape(errMsg(err)), http.StatusSeeOther)
+			a.failSignIn(w, r, failTo, errMsg(err))
 			return
 		}
 		// Lax: the provider sends people back with a top-level GET, which carries Lax cookies.
@@ -141,14 +141,12 @@ func (a *API) registerAuth(mux router) {
 				http.Redirect(w, r, "docveta://sso?error="+url.QueryEscape(msg), http.StatusSeeOther)
 				return
 			}
-			http.Redirect(w, r, "/login?error="+url.QueryEscape(msg), http.StatusSeeOther)
+			a.failSignIn(w, r, "/login", msg)
 		}
 		if e := q.Get("error"); e != "" {
-			msg := q.Get("error_description")
-			if msg == "" {
-				msg = e
-			}
-			fail("Sign-in was cancelled or denied: " + msg)
+			// The address can be made up by anyone, so its text goes to the log, not on the page.
+			httpx.Logger(r.Context()).Warn("oidc provider refused", "error", e, "description", q.Get("error_description"))
+			fail("Sign-in was cancelled, or your sign-in provider refused it. Try again, or ask your administrator.")
 			return
 		}
 		if cerr != nil {
@@ -279,6 +277,15 @@ func (a *API) registerAuth(mux router) {
 		d, err := a.Identity.Directory(r.Context(), p)
 		return items(d), err
 	}))
+}
+
+// failSignIn sends the browser to a page that explains what went wrong. The message goes in a
+// short-lived cookie: in the address, anyone could make a link that puts their own words on the
+// sign-in page.
+func (a *API) failSignIn(w http.ResponseWriter, r *http.Request, to, msg string) {
+	http.SetCookie(w, &http.Cookie{Name: "docveta_signin_error", Value: url.PathEscape(msg), Path: "/", MaxAge: 60,
+		Secure: a.Cfg.SecureCookies(), SameSite: http.SameSiteLaxMode})
+	http.Redirect(w, r, to+"?failed=1", http.StatusSeeOther)
 }
 
 func errMsg(err error) string {

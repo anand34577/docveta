@@ -23,10 +23,12 @@ const (
 	ScopeRead   = "documents:read"
 	ScopeWrite  = "documents:write"
 	ScopeUpload = "upload"
-	ScopeAdmin  = "admin"
+	// ScopeAccount covers the user's own account: name, signed-in devices, tokens, notifications.
+	ScopeAccount = "account"
+	ScopeAdmin   = "admin"
 )
 
-var AllScopes = []string{ScopeRead, ScopeWrite, ScopeUpload, ScopeAdmin}
+var AllScopes = []string{ScopeRead, ScopeWrite, ScopeUpload, ScopeAccount, ScopeAdmin}
 
 type Principal struct {
 	Kind      Kind

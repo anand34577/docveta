@@ -123,26 +123,28 @@ func (s *Service) customOrder(ctx context.Context, fieldID string, spaceIDs []uu
 	return "(SELECT " + col + " FROM custom_field_values v WHERE v.document_id=d.id AND v.field_id='" + id.String() + "'::uuid)", nil
 }
 
-// MatchAll returns up to limit documents of a space that satisfy a query, newest first
-// (used by scheduled workflows).
-func (s *Service) MatchAll(ctx context.Context, spaceID uuid.UUID, q Query, limit int) ([]uuid.UUID, error) {
+// MatchAll calls fn with every document of a space that satisfies a query, newest first and up
+// to 200 at a time (used by scheduled workflows).
+func (s *Service) MatchAll(ctx context.Context, spaceID uuid.UUID, q Query, fn func(ids []uuid.UUID) error) error {
 	q.SpaceIDs, q.IDs, q.WithTotal, q.Trash, q.Sort, q.Mode, q.Cursor, q.Limit = []uuid.UUID{spaceID}, nil, false, false, "-added", "", "", 200
-	var out []uuid.UUID
-	for len(out) < limit {
+	for {
 		res, err := s.run(ctx, []uuid.UUID{spaceID}, q)
 		if err != nil {
-			return nil, err
+			return err
 		}
-		for _, h := range res.Hits {
-			out = append(out, h.ID)
+		if len(res.Hits) == 0 {
+			return nil
 		}
-		if res.NextCursor == nil || len(res.Hits) == 0 {
-			break
+		ids := make([]uuid.UUID, len(res.Hits))
+		for i, h := range res.Hits {
+			ids[i] = h.ID
+		}
+		if err := fn(ids); err != nil {
+			return err
+		}
+		if res.NextCursor == nil {
+			return nil
 		}
 		q.Cursor = *res.NextCursor
 	}
-	if len(out) > limit {
-		out = out[:limit]
-	}
-	return out, nil
 }

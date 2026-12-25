@@ -74,10 +74,12 @@ func (s *Service) TwoFactorStatus(ctx context.Context, userID uuid.UUID) (*TwoFa
 	return st, err
 }
 
-func (s *Service) twoFactorEnabled(ctx context.Context, userID uuid.UUID) bool {
+// twoFactorEnabled returns the error too: treating a failed lookup as "off" would let a password
+// alone sign in to an account that asks for a code.
+func (s *Service) twoFactorEnabled(ctx context.Context, userID uuid.UUID) (bool, error) {
 	var on bool
-	_ = s.pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM user_totp WHERE user_id=$1 AND confirmed_at IS NOT NULL)`, userID).Scan(&on)
-	return on
+	err := s.pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM user_totp WHERE user_id=$1 AND confirmed_at IS NOT NULL)`, userID).Scan(&on)
+	return on, err
 }
 
 // TwoFactorSetup starts enrolment: a fresh secret the user adds to an authenticator app.
@@ -86,7 +88,9 @@ func (s *Service) TwoFactorSetup(ctx context.Context, p *auth.Principal) (secret
 	if p == nil || p.Kind != auth.KindSession {
 		return "", "", apperr.Forbidden("Two-factor sign-in is set up from a signed-in browser session")
 	}
-	if s.twoFactorEnabled(ctx, p.UserID) {
+	if on, err := s.twoFactorEnabled(ctx, p.UserID); err != nil {
+		return "", "", err
+	} else if on {
 		return "", "", apperr.Conflict("already_enabled", "Two-factor sign-in is already on. Turn it off first to set it up again.")
 	}
 	raw := make([]byte, 20)

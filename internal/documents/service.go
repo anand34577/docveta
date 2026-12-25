@@ -2,6 +2,7 @@ package documents
 
 import (
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -25,6 +26,7 @@ import (
 	"github.com/anand34577/docveta/internal/jobs"
 	"github.com/anand34577/docveta/internal/opt"
 	"github.com/anand34577/docveta/internal/platform/db"
+	"github.com/anand34577/docveta/internal/platform/httpx"
 	"github.com/anand34577/docveta/internal/search"
 	"github.com/anand34577/docveta/internal/spaces"
 	"github.com/anand34577/docveta/internal/storage"
@@ -140,19 +142,7 @@ func (s *Service) Ingest(ctx context.Context, p *auth.Principal, in IngestInput,
 	sum := st.SHA256()
 
 	if !in.AllowDuplicate {
-		var dupID uuid.UUID
-		var dupTitle string
-		var dupDeleted bool
-		err := s.pool.QueryRow(ctx, `SELECT id, title, deleted_at IS NOT NULL FROM documents WHERE space_id=$1 AND content_hash=$2
-			ORDER BY deleted_at NULLS FIRST LIMIT 1`, in.SpaceID, sum).Scan(&dupID, &dupTitle, &dupDeleted)
-		if err == nil {
-			msg := "This document is already in this space: \"" + dupTitle + "\""
-			if dupDeleted {
-				msg = "This document is already in this space's Trash: \"" + dupTitle + "\". Restore it instead?"
-			}
-			return nil, &apperr.Error{Kind: apperr.KindConflict, Code: "duplicate_document", Msg: msg,
-				Extra: map[string]any{"document_id": dupID, "title": dupTitle, "in_trash": dupDeleted}}
-		} else if !db.IsNoRows(err) {
+		if err := findDuplicate(ctx, s.pool, in.SpaceID, sum); err != nil {
 			return nil, err
 		}
 	}
@@ -178,6 +168,16 @@ func (s *Service) Ingest(ctx context.Context, p *auth.Principal, in IngestInput,
 	}
 	id := uuid.Must(uuid.NewV7())
 	err = db.InTx(ctx, s.pool, func(tx pgx.Tx) error {
+		if !in.AllowDuplicate {
+			// Again, one upload of this content at a time: the same file sent twice at once
+			// (a double click, two people) passed the check above both times.
+			if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, in.SpaceID.String()+hex.EncodeToString(sum)); err != nil {
+				return err
+			}
+			if err := findDuplicate(ctx, tx, in.SpaceID, sum); err != nil {
+				return err
+			}
+		}
 		var lang string
 		if in.Language != "" {
 			lang = in.Language
@@ -189,7 +189,7 @@ func (s *Service) Ingest(ctx context.Context, p *auth.Principal, in IngestInput,
 		}
 		var date any
 		if in.DocumentDate != nil {
-			if _, err := time.Parse("2006-01-02", *in.DocumentDate); err != nil {
+			if t, err := time.Parse("2006-01-02", *in.DocumentDate); err != nil || t.Year() < 1 {
 				return apperr.Invalid("document_date", "Use the format YYYY-MM-DD")
 			}
 			date = *in.DocumentDate
@@ -239,6 +239,27 @@ func (s *Service) Ingest(ctx context.Context, p *auth.Principal, in IngestInput,
 	}
 	s.spaces.ForgetTotals(in.SpaceID)
 	return s.get(ctx, id)
+}
+
+// findDuplicate returns a conflict error when the space already holds a document with this content.
+func findDuplicate(ctx context.Context, q db.Querier, spaceID uuid.UUID, sum []byte) error {
+	var id uuid.UUID
+	var title string
+	var deleted bool
+	err := q.QueryRow(ctx, `SELECT id, title, deleted_at IS NOT NULL FROM documents WHERE space_id=$1 AND content_hash=$2
+		ORDER BY deleted_at NULLS FIRST LIMIT 1`, spaceID, sum).Scan(&id, &title, &deleted)
+	if db.IsNoRows(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	msg := "This document is already in this space: \"" + title + "\""
+	if deleted {
+		msg = "This document is already in this space's Trash: \"" + title + "\". Restore it instead?"
+	}
+	return &apperr.Error{Kind: apperr.KindConflict, Code: "duplicate_document", Msg: msg,
+		Extra: map[string]any{"document_id": id, "title": title, "in_trash": deleted}}
 }
 
 // enqueueWorkflows schedules the workflows of a space for a trigger, if there are any.
@@ -346,7 +367,7 @@ func (s *Service) authorize(ctx context.Context, q db.Querier, p *auth.Principal
 	if err != nil {
 		return nil, "", err
 	}
-	role, err := s.spaces.Require(ctx, p, raw.SpaceID, a)
+	role, err := s.spaces.RequireIn(ctx, q, p, raw.SpaceID, a)
 	if err != nil {
 		if apperr.IsKind(err, apperr.KindNotFound) {
 			return nil, "", apperr.NotFound("Document")
@@ -429,6 +450,9 @@ type UpdateInput struct {
 	SpaceID          opt.Field[uuid.UUID]       `json:"space_id"`
 }
 
+// maxASN keeps archive numbers writable on paper and exact in JavaScript (15 digits).
+const maxASN = 999_999_999_999_999
+
 var langRe = regexp.MustCompile(`^[a-z]{2,3}(-[A-Za-z0-9]{2,8})*$`)
 
 // Update applies a partial update. ifMatch, when non-nil, must equal the current
@@ -473,7 +497,7 @@ func (s *Service) updateTx(ctx context.Context, tx pgx.Tx, p *auth.Principal, id
 		v.Add("space_id", "A document must belong to a space")
 	}
 	if moving {
-		if _, err := s.spaces.Require(ctx, p, in.SpaceID.Value, spaces.ActEdit); err != nil {
+		if _, err := s.spaces.RequireIn(ctx, tx, p, in.SpaceID.Value, spaces.ActEdit); err != nil {
 			return apperr.Invalid("space_id", "You can't add documents to that space")
 		}
 		targetSpace = in.SpaceID.Value
@@ -494,7 +518,7 @@ func (s *Service) updateTx(ctx context.Context, tx pgx.Tx, p *auth.Principal, id
 		if in.DocumentDate.Null {
 			sets = append(sets, "document_date=NULL")
 			changes["document_date"] = nil
-		} else if _, err := time.Parse("2006-01-02", in.DocumentDate.Value); err != nil {
+		} else if t, err := time.Parse("2006-01-02", in.DocumentDate.Value); err != nil || t.Year() < 1 {
 			v.Add("document_date", "Use the format YYYY-MM-DD")
 		} else {
 			sets = append(sets, "document_date="+arg(in.DocumentDate.Value)+"::date")
@@ -527,7 +551,9 @@ func (s *Service) updateTx(ctx context.Context, tx pgx.Tx, p *auth.Principal, id
 		if in.ASN.Null {
 			sets = append(sets, "asn=NULL")
 		} else if in.ASN.Value <= 0 {
-			v.Add("asn", "Must be a positive number")
+			v.Add("asn", "The archive number must be a positive number")
+		} else if in.ASN.Value > maxASN {
+			v.Add("asn", "An archive number can have at most 15 digits")
 		} else {
 			sets = append(sets, "asn="+arg(in.ASN.Value))
 		}
@@ -766,12 +792,16 @@ func (s *Service) AssignASN(ctx context.Context, p *auth.Principal, id uuid.UUID
 			return err
 		}
 		// Serialize assignments; next number is one above the highest in use, so numbers
-		// typed in manually are never reused.
+		// typed in manually are never reused. Should someone have typed in the very highest
+		// number there is, the first gap is used rather than leaving nobody able to assign one.
 		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(7243951)`); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `UPDATE documents SET asn=(SELECT coalesce(max(asn), 0) + 1 FROM documents), version=version+1
-			WHERE id=$1 AND asn IS NULL`, id); err != nil {
+		if _, err := tx.Exec(ctx, `UPDATE documents SET version=version+1, asn=(
+				SELECT CASE WHEN coalesce(max(asn), 0) < $2 THEN coalesce(max(asn), 0) + 1
+					ELSE (SELECT min(n.v) FROM (SELECT 1::bigint AS v UNION ALL SELECT asn + 1 FROM documents WHERE asn < $2) n
+						WHERE NOT EXISTS (SELECT 1 FROM documents x WHERE x.asn = n.v)) END FROM documents)
+			WHERE id=$1 AND asn IS NULL`, id, int64(maxASN)); err != nil {
 			return err
 		}
 		return recordEvent(ctx, tx, id, p, "asn_assigned", nil)
@@ -821,12 +851,14 @@ func (s *Service) Bulk(ctx context.Context, p *auth.Principal, in BulkInput) (*B
 	switch in.Select {
 	case "":
 	case "inbox", "failed":
-		visible, err := s.spaces.VisibleSpaceIDs(ctx, p.UserID)
+		// Only what the caller can change: documents in spaces they just view aren't theirs to
+		// review or retry.
+		editable, err := s.spaces.EditableSpaceIDs(ctx, p.UserID)
 		if err != nil {
 			return nil, err
 		}
 		rows, err := s.pool.Query(ctx, `SELECT id FROM documents WHERE `+where+` AND deleted_at IS NULL AND space_id = ANY($1)
-			ORDER BY added_at LIMIT $2`, visible, selectBatch)
+			ORDER BY added_at LIMIT $2`, editable, selectBatch)
 		if err != nil {
 			return nil, err
 		}
@@ -842,8 +874,8 @@ func (s *Service) Bulk(ctx context.Context, p *auth.Principal, in BulkInput) (*B
 	}
 	res, err := s.bulk(ctx, p, in)
 	if err == nil && selected {
-		visible, _ := s.spaces.VisibleSpaceIDs(ctx, p.UserID)
-		_ = s.pool.QueryRow(ctx, `SELECT count(*) FROM documents WHERE `+where+` AND deleted_at IS NULL AND space_id = ANY($1)`, visible).Scan(&res.Remaining)
+		editable, _ := s.spaces.EditableSpaceIDs(ctx, p.UserID)
+		_ = s.pool.QueryRow(ctx, `SELECT count(*) FROM documents WHERE `+where+` AND deleted_at IS NULL AND space_id = ANY($1)`, editable).Scan(&res.Remaining)
 		// Documents the caller can't change stay selected; don't count them as work left.
 		res.Remaining = max(0, res.Remaining-len(res.Failed))
 	}
@@ -962,6 +994,9 @@ func (s *Service) Purge(ctx context.Context, p *auth.Principal, id uuid.UUID) er
 		if role != spaces.RoleOwner && !isOwner && p.Kind != auth.KindSystem {
 			return apperr.Forbidden("Only the uploader or a space owner can delete documents permanently")
 		}
+		if err := auditPurge(ctx, tx, p, `d.id=$1`, id); err != nil {
+			return err
+		}
 		_, err = tx.Exec(ctx, `DELETE FROM documents WHERE id=$1`, id)
 		return err
 	})
@@ -969,8 +1004,29 @@ func (s *Service) Purge(ctx context.Context, p *auth.Principal, id uuid.UUID) er
 
 // PurgeExpired permanently deletes documents trashed before the cutoff.
 func (s *Service) PurgeExpired(ctx context.Context, cutoff time.Time) (int64, error) {
-	tag, err := s.pool.Exec(ctx, `DELETE FROM documents WHERE deleted_at IS NOT NULL AND deleted_at < $1`, cutoff)
-	return tag.RowsAffected(), err
+	var n int64
+	err := db.InTx(ctx, s.pool, func(tx pgx.Tx) error {
+		if err := auditPurge(ctx, tx, auth.System(), `d.deleted_at < $1`, cutoff); err != nil {
+			return err
+		}
+		tag, err := tx.Exec(ctx, `DELETE FROM documents WHERE deleted_at < $1`, cutoff)
+		n = tag.RowsAffected()
+		return err
+	})
+	return n, err
+}
+
+// auditPurge records the documents about to be deleted for good: their own history goes with
+// them, so the audit log is the only place left that says who deleted what. Administrators can
+// read it, so the title of a document in a personal space is left out.
+func auditPurge(ctx context.Context, tx pgx.Tx, p *auth.Principal, where string, arg any) error {
+	_, err := tx.Exec(ctx, `INSERT INTO audit_log (actor_id, actor_type, action, target_type, target_id, ip, user_agent, details)
+		SELECT $2, $3, 'document.delete', 'document', d.id::text, $4, '',
+			CASE WHEN s.kind='personal' THEN jsonb_build_object('space', 'Personal')
+				ELSE jsonb_build_object('title', d.title, 'space', s.name) END
+			|| CASE WHEN $3='system' THEN '{"trash_expired": true}'::jsonb ELSE '{}'::jsonb END
+		FROM documents d JOIN spaces s ON s.id=d.space_id WHERE `+where, arg, ownerOf(p), string(p.Kind), httpx.ClientIP(ctx))
+	return err
 }
 
 // Reprocess schedules a fresh processing run (OCR, indexing, classification).
@@ -1247,16 +1303,20 @@ func (s *Service) Stats(ctx context.Context, p *auth.Principal) (*Stats, error) 
 	if err != nil {
 		return nil, err
 	}
+	editable, err := s.spaces.EditableSpaceIDs(ctx, p.UserID)
+	if err != nil {
+		return nil, err
+	}
 	// Each count walks a small partial index; the list is asked for every few seconds while
 	// documents are processing.
 	var st Stats
 	err = s.pool.QueryRow(ctx, `SELECT
-		(SELECT count(*) FROM documents WHERE space_id = ANY($1) AND deleted_at IS NULL AND inbox),
+		(SELECT count(*) FROM documents WHERE space_id = ANY($2) AND deleted_at IS NULL AND inbox),
 		(SELECT count(*) FROM documents WHERE space_id = ANY($1) AND deleted_at IS NULL AND status='processing'),
 		(SELECT count(*) FROM documents WHERE space_id = ANY($1) AND deleted_at IS NULL AND status IN ('failed','needs_password')),
 		(SELECT count(*) FROM documents WHERE space_id = ANY($1) AND deleted_at IS NOT NULL),
 		(SELECT count(*) FROM documents WHERE space_id = ANY($1) AND deleted_at IS NULL AND added_at > now() - interval '7 days')`,
-		ids).Scan(&st.Inbox, &st.Processing, &st.Failed, &st.Trash, &st.AddedWeek)
+		ids, editable).Scan(&st.Inbox, &st.Processing, &st.Failed, &st.Trash, &st.AddedWeek)
 	if err != nil {
 		return nil, err
 	}
