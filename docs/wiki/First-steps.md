@@ -22,6 +22,9 @@ space's settings (gear icon next to its name).
 ## 3. Add documents
 
 - **Drag and drop** files onto the page, use **Upload**, or paste an image (Ctrl+V).
+- **With the Android app**: scan, or share a file to Docveta. It works offline and also without any
+  server (*Use without a server*). When you connect one later, the app offers to upload what is on
+  the phone. Until then, *Settings → Save a copy* now and then: a lost phone is a lost library.
 - **From your phone**: open Docveta in the browser and choose *Add to Home screen*. On
   Android you can then *Share → Docveta* from any app.
 - PDFs, JPEG, PNG, TIFF (multi-page), HEIC/AVIF (phone photos), WebP, GIF, BMP and text files.

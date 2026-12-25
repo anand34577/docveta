@@ -28,7 +28,8 @@ text (on your graphics card, an NPU or the CPU), organises them, and finds them 
   Linux and macOS (x64, ARM64, ARMv7, x86), with a built-in database. Windows installer,
   one-command Linux install, Docker Compose with nothing to edit.
 - **Android app** — everything the web app does, plus a scanner with edge detection and
-  resumable uploads; the web app is installable too.
+  resumable uploads. Works offline, and even without a server: connect one later and your
+  documents move there. The web app is installable too.
 
 > Status: **beta**. See [CHANGELOG.md](CHANGELOG.md) for what changed in each release.
 

@@ -95,6 +95,13 @@ Open an [issue](https://github.com/anand34577/docveta/issues) with the output of
 `docveta doctor`, your system and Docveta version (`docveta version`), and the relevant log lines.
 Remove passwords from what you paste.
 
+## Android: something waits to be sent, or needs a decision
+
+The bar above the menu says how many files and changes wait. They are sent when the server can be
+reached; the *Uploads* screen shows each one. *Somebody else changed this meanwhile* means the same
+detail was edited in two places: choose **Use mine** or **Keep the server's**. Nothing is removed from
+the phone before the server has it. Signing out, though, drops changes not sent yet; the app warns you.
+
 ## Hindi text shows as symbols like "¬⁄UËˇÊÊ" or "dk ds esa"
 
 The PDF was typeset with a pre-Unicode Hindi font (Walkman-Chanakya, DV-TT, Kruti Dev). Its text
