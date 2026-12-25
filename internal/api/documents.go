@@ -257,6 +257,26 @@ func (a *API) registerDocuments(mux router) {
 		pg, err := a.Documents.Pages(r.Context(), p, id)
 		return items(pg), err
 	}))
+	mux.HandleFunc("PUT /api/v1/documents/{id}/pages", handleNoContent(func(r *http.Request, p *auth.Principal) error {
+		id, err := httpx.PathUUID(r, "id")
+		if err != nil {
+			return err
+		}
+		in, err := decode[struct {
+			Pages []struct {
+				PageNo int    `json:"page_no"`
+				Text   string `json:"text"`
+			} `json:"pages"`
+		}](r)
+		if err != nil {
+			return err
+		}
+		pages := make([]documents.Page, len(in.Pages))
+		for i, x := range in.Pages {
+			pages[i] = documents.Page{PageNo: x.PageNo, Text: x.Text}
+		}
+		return a.Documents.SetPages(r.Context(), p, id, pages)
+	}))
 	mux.HandleFunc("GET /api/v1/documents/{id}/notes", handle(func(r *http.Request, p *auth.Principal) (list[documents.Note], error) {
 		id, err := httpx.PathUUID(r, "id")
 		if err != nil {

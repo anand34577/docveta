@@ -225,6 +225,23 @@ func TestIntegration(t *testing.T) {
 	img := c.upload(family, "scan.png", pngBytes())
 	img = c.waitStage(img.ID, "awaiting_ocr")
 
+	// Text a phone read itself makes it searchable while it waits. It fills a gap only: it
+	// doesn't replace text, and what a worker reads later (below) replaces it.
+	phoneText := func(text string) map[string]any {
+		return map[string]any{"pages": []map[string]any{{"page_no": 1, "text": text}}}
+	}
+	c.do("PUT", "/api/v1/documents/"+img.ID+"/pages", phoneText("Haemoglobin report\x00"), 204, nil)
+	c.do("PUT", "/api/v1/documents/"+img.ID+"/pages", phoneText("Something else"), 204, nil)
+	c.do("PUT", "/api/v1/documents/"+img.ID+"/pages", map[string]any{"pages": []map[string]any{{"page_no": 1, "text": "a"}, {"page_no": 1, "text": "b"}}}, 422, nil)
+	c.do("PUT", "/api/v1/documents/"+img.ID+"/pages", map[string]any{"pages": []map[string]any{}}, 422, nil)
+	var read struct{ Items []docDTO }
+	if c.do("GET", "/api/v1/documents?q=haemoglobin", nil, 200, &read); len(read.Items) != 1 || read.Items[0].ID != img.ID {
+		t.Fatalf("the phone's text isn't searchable: %+v", read)
+	}
+	if c.do("GET", "/api/v1/documents?q=something", nil, 200, &read); len(read.Items) != 0 {
+		t.Fatal("the phone's text replaced what was there")
+	}
+
 	var leased struct {
 		Tasks []struct {
 			TaskID   string `json:"task_id"`

@@ -31,6 +31,7 @@ import (
 	"github.com/anand34577/docveta/internal/spaces"
 	"github.com/anand34577/docveta/internal/storage"
 	"github.com/anand34577/docveta/internal/taxonomy"
+	"github.com/anand34577/docveta/internal/textindex"
 )
 
 type Service struct {
@@ -1136,6 +1137,36 @@ func (s *Service) Pages(ctx context.Context, p *auth.Principal, id uuid.UUID) ([
 		var x Page
 		err := r.Scan(&x.PageNo, &x.Text, &x.Confidence, &x.Rotation)
 		return x, err
+	})
+}
+
+// SetPages takes the text a client read itself: the phone app reads scans without a server,
+// and that text must not get lost when the document moves here. It only fills a gap. Text the
+// server has already stays, and what it reads later replaces this.
+func (s *Service) SetPages(ctx context.Context, p *auth.Principal, id uuid.UUID, pages []Page) error {
+	nos, texts := make([]int32, 0, len(pages)), make([]string, 0, len(pages))
+	seen := map[int]bool{}
+	for _, x := range pages {
+		if x.PageNo < 1 || x.PageNo > 100_000 || seen[x.PageNo] {
+			return apperr.Invalid("pages", "Each page needs its own number, from 1")
+		}
+		seen[x.PageNo] = true
+		nos, texts = append(nos, int32(x.PageNo)), append(texts, textindex.Normalize(strings.ReplaceAll(x.Text, "\x00", "")))
+	}
+	if len(nos) == 0 {
+		return apperr.Invalid("pages", "There is no text")
+	}
+	return db.InTx(ctx, s.pool, func(tx pgx.Tx) error {
+		if _, _, err := s.authorize(ctx, tx, p, id, spaces.ActEdit, true); err != nil {
+			return err
+		}
+		tag, err := tx.Exec(ctx, `INSERT INTO pages (document_id, page_no, text)
+			SELECT $1, x.no, x.text FROM unnest($2::int[], $3::text[]) AS x(no, text)
+			WHERE NOT EXISTS (SELECT 1 FROM pages WHERE document_id=$1)`, id, nos, texts)
+		if err != nil || tag.RowsAffected() == 0 {
+			return err
+		}
+		return ReindexContent(ctx, tx, id)
 	})
 }
 
