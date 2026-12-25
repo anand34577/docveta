@@ -124,7 +124,7 @@ fun processingLabel(doc: Document): String {
 }
 
 fun stageLabel(stage: String) = when (stage) {
-    "awaiting_ocr" -> "Waiting to read text"
+    "awaiting_ocr" -> "Waiting for text reading"
     "ocr" -> "Reading text"
     "classifying", "indexing" -> "Organising"
     else -> "Processing"

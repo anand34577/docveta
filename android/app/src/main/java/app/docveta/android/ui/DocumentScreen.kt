@@ -103,6 +103,7 @@ import androidx.core.content.FileProvider
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import app.docveta.android.AppContainer
+import app.docveta.android.data.savingOver
 import app.docveta.android.data.AiSuggestion
 import app.docveta.android.data.ApiException
 import app.docveta.android.data.CustomField
@@ -130,6 +131,8 @@ import java.io.File
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneOffset
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -223,7 +226,7 @@ class DocViewModel(private val c: AppContainer, val id: String) : ViewModel() {
             try {
                 block()
             } catch (e: ApiException) {
-                message = if (e.status == 412) "Someone else just changed this document. Reloaded." else e.message
+                message = if (e.status == 412) "Someone else changed the same detail just now. Their version is shown." else e.message
                 if (e.status == 412) load()
             } catch (e: Exception) {
                 if (e is kotlinx.coroutines.CancellationException) throw e
@@ -241,6 +244,18 @@ class DocViewModel(private val c: AppContainer, val id: String) : ViewModel() {
         viewModelScope.launch { loadFile(d) }
     }
 
+    private val edits = Mutex()
+
+    /**
+     * Edits go one after the other, each on top of the one before: sent side by side, the second
+     * was refused as if someone else had changed the document. When someone really has, the edit
+     * still goes in unless it is about the very detail ([field]) they changed.
+     */
+    private suspend fun edit(field: (Document) -> Any?, send: suspend (Int) -> Document) = edits.withLock {
+        val before = doc ?: return@withLock
+        updated(savingOver(before, field, send) { c.repo.document(id) })
+    }
+
     // What is on its way to the server: the field saves on Done, on its tick and when it's left,
     // and two of those for the same text must not become two requests.
     private var savingTitle: String? = null
@@ -251,21 +266,21 @@ class DocViewModel(private val c: AppContainer, val id: String) : ViewModel() {
         val t = title.trim()
         if (t.isEmpty() || t == d.title || t == savingTitle) return
         savingTitle = t
-        act { try { updated(c.repo.setTitle(id, t, d.version)) } finally { savingTitle = null } }
+        act { try { edit({ it.title }) { v -> c.repo.setTitle(id, t, v) } } finally { savingTitle = null } }
     }
 
-    fun setDate(iso: String?) = doc?.let { d -> act { updated(c.repo.setDate(id, iso, d.version)) } }
-    fun setCorrespondent(t: Taxonomy?) = doc?.let { d -> act { updated(c.repo.setCorrespondent(id, t?.id, d.version)) } }
-    fun setType(t: Taxonomy?) = doc?.let { d -> act { updated(c.repo.setType(id, t?.id, d.version)) } }
-    fun setTags(ids: List<String>) = doc?.let { d -> act { updated(c.repo.setTags(id, ids, d.version)) } }
-    fun setField(fieldId: String, value: JsonElement) = doc?.let { d -> act { updated(c.repo.setCustomField(id, fieldId, value, d.version)) } }
-    fun moveTo(spaceId: String) = doc?.let { d -> act { updated(c.repo.setSpace(id, spaceId, d.version)); message = "Moved" } }
-    fun setLanguage(lang: String) = doc?.let { d -> act { updated(c.repo.setLanguage(id, lang, d.version)) } }
+    fun setDate(iso: String?) = act { edit({ it.documentDate }) { v -> c.repo.setDate(id, iso, v) } }
+    fun setCorrespondent(t: Taxonomy?) = act { edit({ it.correspondent?.id }) { v -> c.repo.setCorrespondent(id, t?.id, v) } }
+    fun setType(t: Taxonomy?) = act { edit({ it.documentType?.id }) { v -> c.repo.setType(id, t?.id, v) } }
+    fun setTags(ids: List<String>) = act { edit({ d -> d.tags.map { it.id }.toSet() }) { v -> c.repo.setTags(id, ids, v) } }
+    fun setField(fieldId: String, value: JsonElement) = act { edit({ d -> d.customFields.firstOrNull { it.fieldId == fieldId }?.value }) { v -> c.repo.setCustomField(id, fieldId, value, v) } }
+    fun moveTo(spaceId: String) = act { edit({ it.space.id }) { v -> c.repo.setSpace(id, spaceId, v) }; message = "Moved" }
+    fun setLanguage(lang: String) = act { edit({ it.language }) { v -> c.repo.setLanguage(id, lang, v) } }
     fun setLocation(where: String) {
         val d = doc ?: return
         if (where == d.physicalLocation || where == savingLocation) return
         savingLocation = where
-        act { try { updated(c.repo.setLocation(id, where, d.version)) } finally { savingLocation = null } }
+        act { try { edit({ it.physicalLocation }) { v -> c.repo.setLocation(id, where, v) } } finally { savingLocation = null } }
     }
     fun assignAsn() = act { val d = c.repo.assignAsn(id); updated(d); message = "Archive number ${d.asn} assigned. Write it on the paper original." }
 

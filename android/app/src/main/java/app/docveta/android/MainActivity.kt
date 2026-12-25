@@ -134,6 +134,8 @@ class MainActivity : FragmentActivity() {
         // Back from single sign-on in the browser: docveta://sso?code=… (or ?error=…).
         val data = i.data
         if (i.action == Intent.ACTION_VIEW && data?.scheme == "docveta" && data.host == "sso") {
+            // Any site or app can open that address: only listen while a sign-in is under way.
+            if (container.session.pendingSsoVerifier == null) return
             sso.code = data.getQueryParameter("code")
             sso.error = data.getQueryParameter("error")
             return

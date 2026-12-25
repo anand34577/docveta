@@ -64,6 +64,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import app.docveta.android.data.auditLabel
 import app.docveta.android.data.AdminUser
 import app.docveta.android.data.AiProvider
 import app.docveta.android.data.AiTuning
@@ -877,17 +878,17 @@ fun AdminAuditScreen(onBack: () -> Unit) {
     var action by remember { mutableStateOf<String?>(null) }
     val log = rememberLoader(action) { c.repo.audit(action) }
     Page("Audit log", onBack) {
-        SelectField("Show", listOf(null to "All", "auth." to "Sign-ins", "user." to "Users", "token." to "API tokens", "worker." to "Workers", "settings." to "Settings", "space." to "Spaces"), action) { action = it }
+        SelectField("Show", listOf(null to "All", "auth." to "Sign-ins", "user." to "Users", "token." to "API tokens", "worker." to "Workers", "settings." to "Settings", "space." to "Spaces", "document." to "Deleted documents", "share." to "Shared links"), action) { action = it }
         Loaded(log) { list ->
             if (list.isEmpty()) EmptyState(Icons.Outlined.ShieldMoon, "Nothing logged yet", modifier = Modifier.fillMaxWidth())
             list.forEach { e ->
                 Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 7.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(e.action, Modifier.weight(1f), style = MaterialTheme.typography.titleSmall, color = if ("failed" in e.action) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface)
+                        Text(auditLabel(e.action), Modifier.weight(1f), style = MaterialTheme.typography.titleSmall, color = if (e.action.endsWith("login_failed") || e.action.endsWith("2fa_failed")) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface)
                         Text(formatDateTime(e.at, me.dateFormat), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     Text(listOf(e.actorName.ifBlank { e.actorType }, e.ip).filter { it.isNotBlank() }.joinToString(" · "), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    e.details?.takeIf { it.isNotEmpty() }?.let { d -> Text(d.entries.joinToString(" · ") { (k, v) -> "$k: ${(v as? JsonPrimitive)?.content ?: v.toString()}" }, style = MaterialTheme.typography.bodySmall, maxLines = 3) }
+                    e.details?.takeIf { it.isNotEmpty() }?.let { d -> Text(d.entries.joinToString(" · ") { (k, v) -> "${k.replace('_', ' ')}: ${(v as? JsonPrimitive)?.content ?: v.toString()}" }, style = MaterialTheme.typography.bodySmall, maxLines = 3) }
                 }
             }
         }

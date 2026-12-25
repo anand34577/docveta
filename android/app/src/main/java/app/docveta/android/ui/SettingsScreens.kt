@@ -415,7 +415,7 @@ fun browserName(ua: String): String {
 
 /* ------------------------------------------------------------------ API tokens */
 
-private val scopeLabels = listOf("documents:read" to "Read documents", "documents:write" to "Edit documents", "upload" to "Upload documents", "admin" to "Administration")
+private val scopeLabels = listOf("documents:read" to "Read documents", "documents:write" to "Edit documents", "upload" to "Upload documents", "account" to "Change your account", "admin" to "Administration")
 
 @Composable
 fun TokensScreen(onBack: () -> Unit, onSignedOut: () -> Unit) {
