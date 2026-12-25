@@ -19,6 +19,9 @@ import (
 	pdferrors "github.com/klippa-app/go-pdfium/errors"
 	"github.com/klippa-app/go-pdfium/requests"
 	"github.com/klippa-app/go-pdfium/webassembly"
+	"github.com/tetratelabs/wazero"
+	"github.com/tetratelabs/wazero/api"
+	"github.com/tetratelabs/wazero/experimental"
 	"golang.org/x/image/draw"
 )
 
@@ -28,11 +31,20 @@ type PDF struct {
 	pool pdfium.Pool
 }
 
+// Compiling PDFium takes seconds. A process does it once, however often it starts the engine:
+// the server does so once, the tests for every environment.
+var pdfiumCache = wazero.NewCompilationCache()
+
 func NewPDF(workers int) (*PDF, error) {
 	if workers < 1 {
 		workers = 1
 	}
-	pool, err := webassembly.Init(webassembly.Config{MinIdle: 1, MaxIdle: workers, MaxTotal: workers})
+	pool, err := webassembly.Init(webassembly.Config{
+		MinIdle: 1, MaxIdle: workers, MaxTotal: workers,
+		// The library's own default (PDFium needs exception handling), plus the cache.
+		RuntimeConfig: wazero.NewRuntimeConfig().WithCompilationCache(pdfiumCache).
+			WithCoreFeatures(api.CoreFeaturesV2 | experimental.CoreFeaturesExceptionHandling),
+	})
 	if err != nil {
 		return nil, fmt.Errorf("init pdfium: %w", err)
 	}

@@ -308,7 +308,9 @@ class OfflineTest {
             }
         }
         server.start()
-        session.serverUrl = server.url("/").toString().trimEnd('/')
+        // The address, not "localhost": on Linux that is also ::1, where nothing listens, and after
+        // the simulated outage the client (which doesn't retry here) would try that one next.
+        session.serverUrl = "http://127.0.0.1:${server.port}"
         session.token = "dvt_x"
         library = Library(File(tmp.root, "library"))
         start()
